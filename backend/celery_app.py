@@ -17,7 +17,10 @@ celery.conf.update(
     timezone='Europe/Moscow',
     task_default_queue=os.getenv('CELERY_QUEUE', 'geekexam_auditor'),
     worker_prefetch_multiplier=1,
-    task_routes={'celery_tasks.presence.notify': {'queue': 'notification_queue'}, 'celery_tasks.presence.*': {'queue': 'presence_queue'}},
+    task_routes={
+        'celery_tasks.presence.notify': {'queue': 'notification_queue'},
+        'celery_tasks.presence.*': {'queue': os.getenv('CELERY_PRESENCE_QUEUE', 'presence_queue')},
+    },
     beat_schedule={
         'send-wifi-alerts': {'task': 'celery_tasks.presence.notify', 'schedule': 5.0},
         'collect-presence': {'task': 'celery_tasks.presence.collect', 'schedule': 5.0},

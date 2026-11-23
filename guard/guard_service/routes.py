@@ -53,6 +53,15 @@ def bump_room(room_id):
         router.desired_revision += 1
 
 
+def claim_router_slot(room):
+    existing_router = db.session.scalar(db.select(Router.id).where(Router.room_id == room.id).limit(1))
+    if existing_router is not None:
+        raise ApiError("room_already_has_router", 409)
+    # Reserve the slot through the room's optimistic lock before writing a router.
+    room.version += 1
+    db.session.flush()
+
+
 def audit(room_id, event, target_id, details=None, actor=None):
     actor = actor or getattr(g, "user", None)
     details = dict(details or {})
@@ -302,6 +311,7 @@ def router_create():
     items = data["segments"]
     if not isinstance(items, list) or not 1 <= len(items) <= 8:
         raise ApiError("invalid_segments")
+    claim_router_slot(room)
     router = Router(room_id=room.id, name=text(data["name"], 100))
     db.session.add(router)
     db.session.flush()
@@ -324,8 +334,10 @@ def router_update(router_id):
     data = body({"version", "name", "room_id"}, {"version"})
     expected_version(router, data["version"], "config_version")
     old_room = router.room_id
-    if "room_id" in data:
-        router.room_id = authorize_room(data["room_id"]).id
+    if "room_id" in data and data["room_id"] != old_room:
+        room = authorize_room(data["room_id"])
+        claim_router_slot(room)
+        router.room_id = room.id
     if "name" in data:
         router.name = text(data["name"], 100)
     if router.room_id != old_room:

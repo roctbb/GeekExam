@@ -19,8 +19,8 @@ JSON, UTC ISO 8601. Базовый путь `/api/v1`. Ошибка: `{"error":"
 | `/rooms/{id}/members` | PUT | Админ: `version, teacher_ids, student_ids` (полная замена списков) |
 | `/rooms/{id}/audit` | GET | Учитель кабинета / админ: последние 100 событий |
 | `/users` | GET | Админ: каталог, синхронизированный из CP |
-| `/routers` | POST | Админ: `name, room_id, segments:[{name, interface, purpose}]` |
-| `/routers/{id}` | PATCH | Админ: `version, name?, room_id?`; перенос отзывает сетевые сессии |
+| `/routers` | POST | Админ: `name, room_id, segments:[{name, interface, purpose}]`; только для кабинета без роутера |
+| `/routers/{id}` | PATCH | Админ: `version, name?, room_id?`; перенос в кабинет без роутера отзывает сетевые сессии |
 | `/routers/{id}/enrollment` | POST | Админ: код однократного подключения, TTL 10 минут |
 | `/devices/{id}/binding` | POST | Учитель/админ: `user_id, epoch, confirmed:true, seconds?` (60…28800) |
 | `/sessions/{id}` | DELETE | Учитель/админ: отзыв привязки с учётом кабинета/пользователя |

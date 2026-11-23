@@ -74,6 +74,19 @@ def test_csrf_student_role_and_admin_configuration_boundaries(app, login):
     assert login(2).post("/api/v1/routers", json={}, headers=CSRF).status_code == 403
 
 
+def test_router_can_only_be_added_to_an_empty_room(login):
+    admin = login(1)
+    room = admin.post("/api/v1/rooms", json={"name": "411"}, headers=CSRF).json
+    payload = {"name": "Роутер", "room_id": room["id"],
+               "segments": [{"name": "Ученики", "interface": "Bridge0", "purpose": "student"}]}
+    created = admin.post("/api/v1/routers", json=payload, headers=CSRF)
+    assert created.status_code == 201
+    duplicate = admin.post("/api/v1/routers", json=payload, headers=CSRF)
+    assert duplicate.status_code == 409
+    assert duplicate.json == {"error": "room_already_has_router"}
+    assert admin.get(f'/api/v1/rooms/{room["id"]}').json["router_count"] == 1
+
+
 def test_enrollment_is_single_use_and_old_machine_key_is_revoked(app, login, enroll):
     first, code = enroll("router-a")
     assert app.test_client().post("/api/v1/agent/enroll", json={"code": code}).status_code == 401
@@ -188,8 +201,16 @@ def test_temporal_choices_expire_locally_without_new_server_revision(app, login,
 def test_moving_router_to_another_room_revokes_bindings_and_old_teacher_loses_access(app, login, enroll):
     headers, _ = enroll("router-a")
     device, binding = bind(app, login, headers)
-    response = login(1).patch("/api/v1/routers/router-a", json={"version": 1, "room_id": "room-b"}, headers=CSRF)
+    admin = login(1)
+    rejected = admin.patch("/api/v1/routers/router-a", json={"version": 1, "room_id": "room-b"}, headers=CSRF)
+    assert rejected.status_code == 409
+    assert rejected.json == {"error": "room_already_has_router"}
+    with app.app_context():
+        assert db.session.get(NetworkSession, binding).revoked_at is None
+    room = admin.post("/api/v1/rooms", json={"name": "411"}, headers=CSRF).json
+    response = admin.patch("/api/v1/routers/router-a", json={"version": 1, "room_id": room["id"]}, headers=CSRF)
     assert response.status_code == 200
+    assert response.json["room_id"] == room["id"]
     assert login(2).post(f"/api/v1/devices/{device}/binding", json={"user_id": 4, "epoch": "connection-1", "confirmed": True}, headers=CSRF).status_code == 404
     with app.app_context():
         assert db.session.get(NetworkSession, binding).revoked_at is not None

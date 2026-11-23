@@ -21,14 +21,13 @@ const current = computed(() => {
   return {
     ...data,
     status: "unknown",
-    applied_count: 0,
     devices: data.devices.map((device) => ({ ...device, presence: "unknown" })),
     routers: data.routers.map((router) => ({ ...router, status: "unknown" })),
   };
 });
-const tab = ref("devices"),
+const tab = ref("students"),
   search = ref(""),
-  filter = ref("all"),
+  filter = ref("online"),
   error = ref(""),
   notice = ref(""),
   busy = ref(false);
@@ -115,23 +114,50 @@ let interval,
   reloadQueued = false,
   accountGeneration = 0;
 const admin = computed(() => me.value?.role === "admin");
-const online = computed(
-  () =>
-    (current.value?.devices || []).filter((d) => d.presence === "online")
-      .length,
+const availableRooms = computed(() => rooms.value.filter((room) => !room.router_count));
+const onlineDevices = computed(() =>
+  (current.value?.devices || []).filter((device) => device.presence === "online"),
 );
+const onlineStudents = computed(() => {
+  const byId = new Map();
+  for (const device of onlineDevices.value) {
+    if (device.user?.role !== "student") continue;
+    if (!byId.has(device.user.id)) {
+      byId.set(device.user.id, { ...device.user, devices: [] });
+    }
+    byId.get(device.user.id).devices.push(device);
+  }
+  return [...byId.values()].sort((first, second) => first.name.localeCompare(second.name, "ru"));
+});
+const query = computed(() => search.value.trim().toLocaleLowerCase("ru"));
+const visibleStudents = computed(() =>
+  onlineStudents.value.filter((student) => student.name.toLocaleLowerCase("ru").includes(query.value)),
+);
+const freshRouterCount = computed(() => (current.value?.routers || []).filter(
+  (router) => router.status !== "unknown" && router.status !== "not_enrolled",
+).length);
+const connectionStatus = computed(() => {
+  const routerCount = current.value?.routers.length;
+  if (!routerCount) return "Роутер не настроен";
+  if (!freshRouterCount.value) return "Нет свежих данных о подключениях";
+  if (freshRouterCount.value < routerCount) return "Данные получены не от всех роутеров";
+  return "Обновление каждые 5 сек.";
+});
+const policyStatus = computed(() => {
+  const routers = current.value?.routers || [];
+  if (routers.length === 1) return routers[0].status;
+  return current.value?.status;
+});
 const visible = computed(() =>
-  (current.value?.devices || []).filter((d) => {
-    const query = search.value.toLocaleLowerCase("ru");
-    return (
-      (!query ||
-        [d.name, d.ip, d.mac, d.user?.name, d.router_name].some((x) =>
-          x?.toLocaleLowerCase("ru").includes(query),
-        )) &&
-      (filter.value === "all" || filter.value === "unbound"
-        ? filter.value === "all" || !d.user
-        : d.presence === filter.value)
-    );
+  (current.value?.devices || []).filter((device) => {
+    const matchesSearch = !query.value ||
+      [device.name, device.ip, device.mac, device.user?.name, device.router_name].some((value) =>
+        value?.toLocaleLowerCase("ru").includes(query.value),
+      );
+    if (!matchesSearch) return false;
+    if (filter.value === "all") return true;
+    if (filter.value === "unbound") return device.presence === "online" && !device.user;
+    return device.presence === filter.value;
   }),
 );
 const stateNames = {
@@ -142,7 +168,7 @@ const stateNames = {
   unknown: "Нет свежих данных",
   error: "Ошибка применения",
   observe: "Только наблюдение",
-  empty: "Нет роутеров",
+  empty: "Роутер не настроен",
 };
 const profileNames = {
   full: "Полный интернет",
@@ -172,6 +198,7 @@ const errorNames = {
   network_login_not_configured: "Вход в эту сеть ещё не настроен.",
   router_unavailable:
     "Нет свежих данных от роутера. Сообщите преподавателю: нужно проверить связь роутера с Guard.",
+  room_already_has_router: "В этом кабинете уже есть роутер.",
   student_network_required: "Подключитесь к ученическому Wi-Fi.",
   too_many_login_attempts: "Слишком много попыток входа. Подождите минуту.",
 };
@@ -306,8 +333,9 @@ async function changeRoom(id) {
   journalError.value = "";
   selectedId.value = id;
   currentData.value = null;
+  tab.value = "students";
   search.value = "";
-  filter.value = "all";
+  filter.value = "online";
   await load();
   if (tab.value === "audit") await loadJournal(1, true);
 }
@@ -398,7 +426,7 @@ async function toggleRestriction() {
           manual_restriction: !room.manual_restriction,
         }),
       }),
-    "Настройки сохранены. Результат применения показан по каждому роутеру.",
+    "Режим доступа сохранён.",
   );
 }
 async function open(kind, item) {
@@ -416,7 +444,7 @@ async function open(kind, item) {
     }
     return;
   }
-  if (kind === "teachers" || kind === "binding") {
+  if (kind === "members" || kind === "binding") {
     if (admin.value) {
       try {
         users.value = (await api("/api/v1/users")).items;
@@ -438,9 +466,10 @@ async function open(kind, item) {
       ? { name: "", description: "" }
       : kind === "router"
         ? { name: "", interface: "Bridge1", segment_name: "Учебная сеть" }
-        : kind === "teachers"
+        : kind === "members"
           ? {
               teacher_ids: [...current.value.teacher_ids],
+              student_ids: current.value.students.map((student) => student.id),
               version: current.value.version,
             }
           : kind === "resources"
@@ -460,7 +489,7 @@ async function open(kind, item) {
                       minutes: 0,
                     }
                   : kind === "move"
-                    ? { router: item, room_id: item.room_id }
+                    ? { router: item, room_id: availableRooms.value[0]?.id || "" }
                     : {};
   dialog.value = kind;
 }
@@ -485,6 +514,9 @@ async function save() {
           body: JSON.stringify({ name: f.name, description: f.description }),
         });
         selectedId.value = created.id;
+        currentData.value = null;
+        setTab("settings");
+        filter.value = "online";
       } else if (kind === "router") {
         await api("/api/v1/routers", {
           method: "POST",
@@ -500,12 +532,13 @@ async function save() {
             ],
           }),
         });
-      } else if (kind === "teachers") {
-        await api(`/api/v1/rooms/${room.id}/teachers`, {
+      } else if (kind === "members") {
+        await api(`/api/v1/rooms/${room.id}/members`, {
           method: "PUT",
           body: JSON.stringify({
             version: f.version,
             teacher_ids: f.teacher_ids,
+            student_ids: f.student_ids,
           }),
         });
       } else if (kind === "resources") {
@@ -603,6 +636,7 @@ async function logout() {
   }
 }
 async function setTab(value) {
+  if (tab.value !== value) search.value = "";
   tab.value = value;
   if (value === "audit") await loadJournal(1, true);
 }
@@ -683,14 +717,12 @@ onUnmounted(() => {
             :class="['room-link', { active: selectedId === room.id }]"
             @click="changeRoom(room.id)"
           >
-            <Icon name="room" /><span>Кабинет {{ room.name }}</span
-            ><span class="room-router-count">{{ room.router_count }}</span>
+            <Icon name="room" /><span>Кабинет {{ room.name }}</span>
           </button>
         </div>
         <button v-if="admin" class="sidebar-add" @click="open('room')">
           <Icon name="plus" /> Добавить кабинет
         </button>
-        <div class="sidebar-bottom">Роутеры и устройства<br />по кабинетам</div>
       </aside>
 
       <main class="main">
@@ -718,9 +750,15 @@ onUnmounted(() => {
         </section>
         <section v-else-if="portalRouter" class="empty-state panel">
           <h1>Вход в учебный Wi-Fi</h1>
-          <p v-if="connecting" role="status">Подключаем к учебной сети…</p>
+          <div v-if="connecting" role="status">
+            <div class="connection-spinner" aria-hidden="true"></div>
+            <span class="visually-hidden">Подключаем к учебной сети…</span>
+          </div>
           <template v-else-if="networkState?.state === 'authenticated'">
-            <h2>Вход в сеть подтверждён</h2>
+            <div class="connection-success">
+              <span class="connection-check"><Icon name="check" /></span>
+              <h2>Вход в сеть подтверждён</h2>
+            </div>
             <p>{{ profileNames[networkState.device.profile] }}</p>
             <p>{{ networkState.device.reason }}</p>
             <p v-if="networkState.router.status === 'pending'" role="status">
@@ -768,12 +806,7 @@ onUnmounted(() => {
               <h1>
                 {{ current ? `Кабинет ${current.name}` : "Ваши кабинеты" }}
               </h1>
-              <p>
-                {{
-                  current?.description ||
-                  "Подключения, разрешения и состояние учебной сети."
-                }}
-              </p>
+              <p v-if="current?.description">{{ current.description }}</p>
             </div>
             <button class="button" :disabled="busy" @click="load">
               <Icon name="refresh" /> Обновить
@@ -791,7 +824,7 @@ onUnmounted(() => {
             <p>
               {{
                 admin
-                  ? "Создайте кабинет, затем добавьте его роутеры и назначьте преподавателей."
+                  ? "Создайте кабинет, затем добавьте роутер и назначьте преподавателей."
                   : "Администратор назначит вам доступ к кабинетам."
               }}
             </p>
@@ -800,109 +833,73 @@ onUnmounted(() => {
             </button>
           </div>
           <template v-else>
-            <div class="stats-grid">
-              <div class="stat-card">
-                <span class="stat-label">Устройства в сети</span>
-                <div class="stat-number">
-                  {{ online }}<span>/ {{ current.devices.length }}</span>
-                </div>
-                <span class="stat-foot">По свежим данным роутеров</span>
-              </div>
-              <div class="stat-card">
-                <span class="stat-label">Роутеры кабинета</span>
-                <div class="stat-number">{{ current.router_count }}</div>
-                <span class="stat-foot">Применяют правила отдельно</span>
-              </div>
-              <div class="stat-card">
-                <span class="stat-label">Правила применены</span>
-                <div class="stat-number">
-                  {{ current.applied_count
-                  }}<span>/ {{ current.router_count }}</span>
-                </div>
-                <span
-                  :class="[
-                    'stat-foot',
-                    { warning: current.status !== 'applied' },
-                  ]"
-                  >{{ stateNames[current.status] }}</span
-                >
-              </div>
+            <div class="section-toolbar">
+              <nav class="tabs" aria-label="Подключения">
+                <button :aria-pressed="tab === 'students'" @click="setTab('students')">
+                  Ученики в сети <span>{{ freshRouterCount ? onlineStudents.length : '—' }}</span>
+                </button>
+                <button :aria-pressed="tab === 'devices'" @click="setTab('devices')">
+                  Устройства в сети <span>{{ freshRouterCount ? onlineDevices.length : '—' }}</span>
+                </button>
+              </nav>
+              <nav class="toolbar-actions" aria-label="Кабинет">
+                <button class="text-button" :aria-pressed="tab === 'settings'" @click="setTab('settings')">
+                  Настройки
+                </button>
+                <button class="text-button" :aria-pressed="tab === 'audit'" @click="setTab('audit')">
+                  Журнал
+                </button>
+              </nav>
             </div>
-            <section
-              :class="['policy-card', { restricted: current.restricted }]"
-            >
-              <div class="policy-symbol">
-                <Icon :name="current.restricted ? 'lock' : 'unlock'" />
-              </div>
-              <div class="policy-copy">
-                <h2>
-                  {{
-                    current.restricted
-                      ? "Учебный режим включён"
-                      : "Обычный режим доступа"
-                  }}
-                </h2>
-                <p>
-                  {{
-                    current.restricted
-                      ? "Авторизованным ученикам доступны только учебные сервисы."
-                      : "Авторизованным ученикам доступен полный интернет."
-                  }}
-                </p>
-                <small
-                  >Преподаватели и устройства с действующими исключениями
-                  сохраняют полный доступ.</small
-                >
-                <div
-                  v-if="current.restrictions.length"
-                  class="restriction-tags"
-                >
-                  <span v-for="lock in current.restrictions" :key="lock.id"
-                    >Контрольная: {{ lock.reason }}</span
-                  >
-                </div>
-              </div>
+            <section class="room-policy" aria-label="Доступ к интернету">
               <div class="policy-control">
                 <button
                   :class="['switch', { on: current.manual_restriction }]"
                   role="switch"
                   :aria-checked="current.manual_restriction"
-                  aria-label="Ручное ограничение интернета"
+                  aria-label="Учебный режим"
                   :disabled="busy"
                   @click="toggleRestriction"
-                >
-                  <span></span></button
-                ><small>Ручное ограничение</small>
+                ><span></span></button>
+                <span>Учебный режим</span>
+              </div>
+              <span v-if="current.router_count && policyStatus !== 'applied'" class="warning">
+                {{ stateNames[policyStatus] }}
+              </span>
+              <div v-if="current.restrictions.length" class="restriction-tags">
+                <span v-for="lock in current.restrictions" :key="lock.id">Контрольная: {{ lock.reason }}</span>
               </div>
             </section>
-            <div class="section-toolbar">
-              <div class="tabs">
-                <button
-                  :class="{ active: tab === 'devices' }"
-                  @click="setTab('devices')"
-                >
-                  Устройства <span>{{ current.devices.length }}</span></button
-                ><button
-                  :class="{ active: tab === 'routers' }"
-                  @click="setTab('routers')"
-                >
-                  Роутеры <span>{{ current.router_count }}</span></button
-                ><button
-                  :class="{ active: tab === 'audit' }"
-                  @click="setTab('audit')"
-                >
-                  Журнал
-                </button>
+            <section v-if="tab === 'students'" class="panel">
+              <div class="list-toolbar">
+                <label class="search">
+                  <Icon name="search" />
+                  <input v-model="search" aria-label="Поиск учеников" placeholder="Найти ученика" />
+                </label>
+                <span v-if="freshRouterCount" class="live-note" :class="{ warning: freshRouterCount < current.router_count }">
+                  {{ connectionStatus }}
+                </span>
               </div>
-              <div v-if="admin" class="toolbar-actions">
-                <button class="text-button" @click="open('teachers')">
-                  Доступ преподавателей</button
-                ><button class="text-button" @click="open('resources')">
-                  Учебные сервисы
-                </button>
+              <div v-if="visibleStudents.length" class="student-list">
+                <details v-for="student in visibleStudents" :key="student.id">
+                  <summary>
+                    <strong>{{ student.name }}</strong>
+                    <span class="muted">Устройств: {{ student.devices.length }}</span>
+                  </summary>
+                  <ul>
+                    <li v-for="device in student.devices" :key="device.id">
+                      <span>{{ device.name || device.ip || 'Устройство без имени' }}</span>
+                      <span class="muted">{{ profileNames[device.profile] }}</span>
+                      <button class="text-button" @click="open('access', device)">Доступ ученика</button>
+                    </li>
+                  </ul>
+                </details>
               </div>
-            </div>
-            <section v-if="tab === 'devices'" class="panel devices-panel">
+              <p v-else class="table-empty">{{
+                !freshRouterCount ? connectionStatus : query ? 'Ученики не найдены' : 'Сейчас нет учеников в сети'
+              }}</p>
+            </section>
+            <section v-else-if="tab === 'devices'" class="panel devices-panel">
               <div class="list-toolbar">
                 <label class="search"
                   ><Icon name="search" /><input
@@ -910,22 +907,20 @@ onUnmounted(() => {
                     aria-label="Поиск устройств"
                     placeholder="Пользователь, устройство или IP" /></label
                 ><select v-model="filter" aria-label="Фильтр устройств">
+                  <option value="online">Подключены</option>
+                  <option value="unbound">Онлайн без привязки</option>
                   <option value="all">Все устройства</option>
-                  <option value="online">В сети</option>
                   <option value="offline">Отключены</option>
-                  <option value="unknown">Данные устарели</option>
-                  <option value="unbound">Без пользователя</option></select
-                ><span class="live-note"
-                  ><span class="small-dot green"></span> Обновление каждые 5
-                  сек.</span
-                >
+                  <option value="unknown">Данные устарели</option></select
+                ><span v-if="freshRouterCount" class="live-note" :class="{ warning: freshRouterCount < current.router_count }">
+                  {{ connectionStatus }}
+                </span>
               </div>
               <div class="table-scroll">
                 <table>
                   <thead>
                     <tr>
                       <th>Устройство / пользователь</th>
-                      <th>Подключение</th>
                       <th>Состояние</th>
                       <th>Назначенный доступ</th>
                       <th></th>
@@ -954,14 +949,13 @@ onUnmounted(() => {
                                 ? device.name
                                 : "Пользователь не привязан"
                             }}</small>
+                            <details class="device-details">
+                              <summary>Данные подключения</summary>
+                              <small class="mono">{{ device.ip || 'IP ещё не определён' }}</small>
+                              <small v-if="current.routers.length > 1">{{ device.router_name }}</small>
+                            </details>
                           </div>
                         </div>
-                      </td>
-                      <td>
-                        <span class="mono">{{
-                          device.ip || "IP ещё не определён"
-                        }}</span
-                        ><small>{{ device.router_name }}</small>
                       </td>
                       <td>
                         <span :class="['presence', device.presence]"
@@ -985,24 +979,23 @@ onUnmounted(() => {
                       </td>
                     </tr>
                     <tr v-if="!visible.length">
-                      <td colspan="5" class="table-empty">
+                      <td colspan="4" class="table-empty">
                         {{
-                          search || filter !== "all"
-                            ? "По этому запросу устройств нет."
-                            : "Устройства появятся после подключения агента."
+                          !freshRouterCount ? connectionStatus : query || filter !== 'online'
+                            ? 'По этому запросу устройств нет'
+                            : 'Сейчас нет подключённых устройств'
                         }}
                       </td>
                     </tr>
                   </tbody>
                 </table>
               </div>
-              <div class="table-footer">
-                Назначенный доступ применяется после подтверждения роутера.<span
-                  >Всего: {{ visible.length }}</span
-                >
-              </div>
             </section>
-            <section v-if="tab === 'routers'" class="router-grid">
+            <section v-else-if="tab === 'settings'" class="room-settings">
+              <div v-if="admin" class="toolbar-actions">
+                <button class="button" @click="open('members')">Участники</button>
+                <button class="button" @click="open('resources')">Учебные сервисы</button>
+              </div>
               <article
                 v-for="router in current.routers"
                 :key="router.id"
@@ -1053,18 +1046,19 @@ onUnmounted(() => {
                   </button>
                   <button class="button" @click="enroll(router)">
                     Подключить агента</button
-                  ><button class="text-button" @click="open('move', router)">
+                  ><button v-if="availableRooms.length" class="text-button" @click="open('move', router)">
                     Перенести
                   </button>
                 </div>
               </article>
               <button
-                v-if="admin"
-                class="panel add-router"
+                v-if="admin && !current.router_count"
+                class="button primary"
                 @click="open('router')"
               >
                 <Icon name="plus" />Добавить роутер в кабинет
               </button>
+              <p v-else-if="!current.router_count" class="table-empty">Роутер не настроен.</p>
             </section>
             <section
               v-if="tab === 'audit'"
@@ -1172,10 +1166,6 @@ onUnmounted(() => {
                 </nav>
               </div>
             </section>
-            <div class="page-footnote">
-              Guard показывает подтверждённое состояние каждого роутера. При
-              потере связи данные отмечаются как устаревшие.
-            </div>
           </template>
         </section>
       </main>
@@ -1190,7 +1180,7 @@ onUnmounted(() => {
           {
             room: 'Новый кабинет',
             router: 'Новый роутер',
-            teachers: 'Доступ преподавателей',
+            members: 'Участники кабинета',
             resources: 'Учебные сервисы',
             binding: 'Привязка пользователя',
             access: 'Доступ ученика',
@@ -1210,7 +1200,7 @@ onUnmounted(() => {
             {
               room: "Новый кабинет",
               router: "Новый роутер",
-              teachers: "Доступ преподавателей",
+              members: "Участники кабинета",
               resources: "Учебные сервисы",
               binding: "Привязка пользователя",
               access: "Доступ ученика",
@@ -1284,7 +1274,7 @@ onUnmounted(() => {
               роутера само по себе не меняет его настройки.
             </p></template
           >
-          <template v-if="dialog === 'teachers'">
+          <template v-if="dialog === 'members'">
             <p>
               Выбранные преподаватели могут управлять доступом учеников кабинета
               {{ current.name }}.
@@ -1309,9 +1299,15 @@ onUnmounted(() => {
               Администраторы могут управлять всеми кабинетами. Роли назначаются
               в Coding Projects.
             </p>
+            <label>
+              Ученики<select v-model="form.student_ids" multiple size="5">
+                <option v-for="user in users.filter((user) => user.role === 'student')" :key="user.id" :value="user.id">
+                  {{ user.name }}
+                </option>
+              </select>
+            </label>
             <p class="muted">
-              Ученики появляются автоматически после входа в Wi-Fi. Тех, кто
-              сейчас подключён, смотрите на вкладке «Устройства».
+              Ученики появляются автоматически после входа в Wi-Fi.
             </p>
           </template>
           >
@@ -1392,8 +1388,8 @@ onUnmounted(() => {
           <template v-if="dialog === 'move'"
             ><p>{{ form.router.name }}</p>
             <label
-              >Кабинет<select v-model="form.room_id">
-                <option v-for="room in rooms" :key="room.id" :value="room.id">
+              >Кабинет<select v-model="form.room_id" required>
+                <option v-for="room in availableRooms" :key="room.id" :value="room.id">
                   Кабинет {{ room.name }}
                 </option>
               </select></label

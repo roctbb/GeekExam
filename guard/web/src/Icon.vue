@@ -25,6 +25,7 @@ import {
   faRightToBracket,
   faLock,
   faUnlock,
+  faCheck,
 } from "@fortawesome/free-solid-svg-icons";
 
 defineProps({ name: { type: String, required: true } });
@@ -44,5 +45,6 @@ const icons = {
   login: faRightToBracket,
   lock: faLock,
   unlock: faUnlock,
+  check: faCheck,
 };
 </script>

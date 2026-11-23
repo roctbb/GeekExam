@@ -50,7 +50,7 @@ def main():
         for user_id in (3, 4, 5):
             db.session.add(StudentRoom(room_id="demo-room-409", user_id=user_id))
         db.session.add(StudentRoom(room_id="demo-room-410", user_id=6))
-        for key, name, room in [("409-main", "Основной · Challenger", "409"), ("409-second", "Дополнительный · Hopper", "409"), ("410-main", "Лаборатория · Hopper", "410")]:
+        for key, name, room in [("409-main", "Challenger", "409"), ("410-main", "Лаборатория · Hopper", "410")]:
             token = secrets.token_urlsafe(48)
             tokens[key] = token
             db.session.add(Router(id=key, room_id="demo-room-"+room, name=name, token_digest=digest(token)))
@@ -62,9 +62,9 @@ def main():
             "409-main": [{"mac":"02:00:00:00:01:01","ip":"192.168.12.21","name":"MacBook Air · Михаил","epoch":"demo-mikhail","interface":"Bridge1"},
                          {"mac":"02:00:00:00:01:02","ip":"192.168.12.34","name":"Ноутбук · Алиса","epoch":"demo-alisa","interface":"Bridge1"},
                          {"mac":"02:00:00:00:01:03","ip":"192.168.12.10","name":"Ноутбук преподавателя","epoch":"demo-teacher","interface":"Bridge1"},
-                         {"mac":"02:00:00:00:01:04","ip":"192.168.12.8","name":"Принтер · 409","epoch":"demo-printer","interface":"Bridge1"}],
-            "409-second": [{"mac":"02:00:00:00:02:01","ip":"192.168.13.26","name":"Ноутбук · Даниил","epoch":"demo-daniil","interface":"Bridge1"},
-                           {"mac":"02:00:00:00:02:02","ip":"192.168.13.39","name":"Неизвестный телефон","epoch":"demo-unknown","interface":"Bridge1"}],
+                         {"mac":"02:00:00:00:01:04","ip":"192.168.12.8","name":"Принтер · 409","epoch":"demo-printer","interface":"Bridge1"},
+                         {"mac":"02:00:00:00:01:05","ip":"192.168.12.26","name":"Ноутбук · Даниил","epoch":"demo-daniil","interface":"Bridge1"},
+                         {"mac":"02:00:00:00:01:06","ip":"192.168.12.39","name":"Неизвестный телефон","epoch":"demo-unknown","interface":"Bridge1"}],
             "410-main": [{"mac":"02:00:00:00:03:01","ip":"192.168.12.21","name":"Ноутбук · Софья","epoch":"demo-sofia","interface":"Bridge1"}]}
 
     def sync(key, sequence):

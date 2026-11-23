@@ -22,4 +22,5 @@ migrate = Migrate(app, db)
 # Use Redis message queue by default so events reach connected clients.
 _use_mq = os.getenv('SOCKETIO_USE_MESSAGE_QUEUE', 'true').lower() == 'true'
 _mq = REDIS_URL if _use_mq else None
-socketio = SocketIO(app, message_queue=_mq, channel="geekexam_socketio", cors_allowed_origins='*', async_mode='eventlet')
+socketio = SocketIO(app, message_queue=_mq, channel=os.getenv('SOCKETIO_CHANNEL', 'geekexam_socketio'),
+                    cors_allowed_origins='*', async_mode='eventlet')
