@@ -56,6 +56,23 @@ const networkLogin = ref(null),
   connecting = ref(false),
   networkError = ref(""),
   loginRedirecting = ref(false);
+const networkConnected = computed(() => {
+  const state = networkState.value;
+  return state?.state === "authenticated" && state.router?.status === "applied" &&
+    state.device?.presence === "online" && ["full", "platform_only"].includes(state.device.profile) &&
+    freshData.value;
+});
+const connectionProblem = computed(() => {
+  if (networkError.value) return networkError.value;
+  const state = networkState.value;
+  if (state?.state === "expired") return "Время входа истекло.";
+  if (state?.device?.presence === "offline") return "Устройство отключилось от Wi-Fi.";
+  if (["error", "unknown", "observe", "not_enrolled"].includes(state?.router?.status))
+    return "Роутер не подтвердил доступ.";
+  if (state?.state === "authenticated" && state.router?.status === "applied" && state.device?.profile === "bootstrap")
+    return "Доступ к сети не предоставлен.";
+  return "";
+});
 function signInToNetwork() {
   if (loginRedirecting.value) return;
   loginRedirecting.value = true;
@@ -74,7 +91,6 @@ async function connectNetwork() {
       body: JSON.stringify({ router_id: portalRouter }),
     });
     if (generation !== accountGeneration) return;
-    networkLogin.value = proof.id;
     let response;
     // A newly joined device may precede the agent's next five-second cloud sample.
     for (let attempt = 0; attempt < 4; attempt++) {
@@ -93,8 +109,9 @@ async function connectNetwork() {
       throw new Error(
         "Не удалось подтвердить устройство. Проверьте подключение к ученическому Wi-Fi и повторите вход.",
       );
-    const state = await api(`/api/v1/network-login/${proof.id}`);
-    if (generation === accountGeneration) networkState.value = state;
+    if (generation !== accountGeneration) return;
+    networkLogin.value = proof.id;
+    await refreshNetworkState(proof.id, generation);
   } catch (e) {
     if (e.status === 401) {
       signInToNetwork();
@@ -108,6 +125,13 @@ async function connectNetwork() {
   } finally {
     if (generation === accountGeneration) connecting.value = false;
   }
+}
+async function refreshNetworkState(loginId, generation) {
+  const state = await api(`/api/v1/network-login/${loginId}`);
+  if (generation !== accountGeneration || networkLogin.value !== loginId) return;
+  networkState.value = state;
+  networkError.value = "";
+  lastLoadedAt.value = clock.value = Date.now();
 }
 let interval,
   reading = false,
@@ -266,25 +290,23 @@ async function load() {
   }
   reading = true;
   const generation = accountGeneration;
+  const loginId = networkLogin.value;
   try {
     const identity = await api("/api/me");
     if (generation !== accountGeneration) return;
     if (identity.role !== me.value.role) {
       clearAccount();
       me.value = identity;
-      reloadQueued = true;
+      if (portalRouter) void connectNetwork();
+      else reloadQueued = true;
       return;
     }
     me.value = identity;
-    if (portalRouter && networkLogin.value) {
-      const loginId = networkLogin.value;
-      const state = await api(`/api/v1/network-login/${loginId}`);
-      if (generation === accountGeneration && networkLogin.value === loginId) {
-        networkState.value = state;
-        if (state.state === "authenticated") networkError.value = "";
-      }
+    if (portalRouter) {
+      if (loginId && networkLogin.value === loginId && !connecting.value)
+        await refreshNetworkState(loginId, generation);
+      return;
     }
-    if (portalRouter) return;
     if (me.value.role === "student") {
       const own = await api("/api/v1/my-network");
       if (generation === accountGeneration) {
@@ -311,7 +333,13 @@ async function load() {
     } else currentData.value = null;
   } catch (e) {
     if (portalRouter && e.status === 401) signInToNetwork();
-    if (generation === accountGeneration) error.value = e.message;
+    if (generation === accountGeneration) {
+      if (!portalRouter) error.value = e.message;
+      else if (loginId && networkLogin.value === loginId) {
+        networkState.value = null;
+        networkError.value = "Не удалось проверить доступ к сети.";
+      }
+    }
   } finally {
     reading = false;
     if (reloadQueued) {
@@ -666,7 +694,7 @@ onUnmounted(() => {
     <header class="global-nav">
       <div class="nav-inner">
         <a class="brand" href="/">Geek<span>Guard</span></a
-        ><span class="brand-description">Управление доступом</span>
+        ><span v-if="!portalRouter" class="brand-description">Управление доступом</span>
         <div class="nav-account">
           <button
             class="nav-button theme-toggle"
@@ -683,7 +711,7 @@ onUnmounted(() => {
             <span class="avatar">{{ me.name[0] }}</span
             ><span class="account-name"
               >{{ me.name
-              }}<small>{{
+              }}<small v-if="!portalRouter">{{
                 admin
                   ? "Администратор"
                   : me.role === "teacher"
@@ -729,14 +757,30 @@ onUnmounted(() => {
         <div v-if="me?.demo" class="demo-banner">
           Демонстрационные данные · Реальные роутеры не управляются
         </div>
-        <section v-if="!ready" class="empty-state">
+        <section v-if="portalRouter && (!ready || loginRedirecting || me)" class="empty-state panel">
+          <h1>Вход в учебный Wi-Fi</h1>
+          <template v-if="connectionProblem">
+            <p role="alert">{{ connectionProblem }}</p>
+            <button class="button primary" @click="connectNetwork">Повторить подключение</button>
+          </template>
+          <div v-else role="status">
+            <div v-if="networkConnected" class="connection-success">
+              <span class="connection-check"><Icon name="check" /></span>
+              <h2>Подключено</h2>
+            </div>
+            <template v-else>
+              <div class="connection-spinner" aria-hidden="true"></div>
+              <span class="visually-hidden">Подключаем к учебной сети…</span>
+            </template>
+          </div>
+        </section>
+        <section v-else-if="!ready" class="empty-state">
           <h1>Загрузка Guard…</h1>
         </section>
         <section v-else-if="!me" class="login-screen">
           <div class="login-symbol"><Icon name="router" /></div>
           <h1>Доступ к учебной сети</h1>
-          <p v-if="loginRedirecting">Открываем Coding Projects для входа…</p>
-          <p v-else>Кабинеты, подключения учеников и правила доступа к интернету.</p>
+          <p v-if="!portalRouter">Кабинеты, подключения учеников и правила доступа к интернету.</p>
           <a
             class="button primary"
             :href="
@@ -746,42 +790,7 @@ onUnmounted(() => {
             "
             ><Icon name="login" />Войти через Coding Projects</a
           >
-          <p class="muted">Используется ваша учётная запись Coding Projects.</p>
-        </section>
-        <section v-else-if="portalRouter" class="empty-state panel">
-          <h1>Вход в учебный Wi-Fi</h1>
-          <div v-if="connecting" role="status">
-            <div class="connection-spinner" aria-hidden="true"></div>
-            <span class="visually-hidden">Подключаем к учебной сети…</span>
-          </div>
-          <template v-else-if="networkState?.state === 'authenticated'">
-            <div class="connection-success">
-              <span class="connection-check"><Icon name="check" /></span>
-              <h2>Вход в сеть подтверждён</h2>
-            </div>
-            <p>{{ profileNames[networkState.device.profile] }}</p>
-            <p>{{ networkState.device.reason }}</p>
-            <p v-if="networkState.router.status === 'pending'" role="status">
-              Подключаем интернет… Обычно это занимает несколько секунд.
-            </p>
-            <p class="muted">
-              {{ stateNames[networkState.router.status] }} ·
-              {{ presenceNames[networkState.device.presence] }}
-            </p>
-            <a class="button primary" href="https://codingprojects.ru"
-              >Открыть Coding Projects</a
-            >
-          </template>
-          <template v-else>
-            <p>
-              Подключитесь к ученическому Wi-Fi. Если автоматическое
-              подключение не удалось, повторите попытку.
-            </p>
-            <button class="button primary" @click="connectNetwork">
-              Повторить подключение
-            </button>
-          </template>
-          <p v-if="networkError" role="alert">{{ networkError }}</p>
+          <p v-if="!portalRouter" class="muted">Используется ваша учётная запись Coding Projects.</p>
         </section>
         <section v-else-if="me.role === 'student'" class="empty-state panel">
           <h1>Мой доступ</h1>

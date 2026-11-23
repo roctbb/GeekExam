@@ -2,11 +2,13 @@ from datetime import timedelta, timezone
 from functools import wraps
 import hashlib
 import hmac
+import re
 import secrets
 from urllib.parse import urlencode
 
 import jwt
-from flask import Blueprint, current_app, g, jsonify, redirect, request, session
+from flask import Blueprint, after_this_request, current_app, g, jsonify, redirect, request, session
+from itsdangerous import BadData, URLSafeSerializer
 
 from .models import db, Device, LoginTicket, NetworkSession, Router, User
 from .policy import stamp
@@ -108,32 +110,63 @@ def update_identity(data):
 
 
 auth = Blueprint("auth", __name__)
+LOGIN_STATE_TTL = 300
+LOGIN_CALLBACK = "/auth/callback"
+LOGIN_COOKIE_PREFIX = "guard_login_"
+LOGIN_COOKIE_PATH = "/auth"
+
+
+def login_state_signer():
+    return URLSafeSerializer(current_app.secret_key, salt="guard-login-state")
+
+
+def delete_login_cookie(response, name):
+    response.delete_cookie(name, path=LOGIN_COOKIE_PATH, secure=current_app.config["SESSION_COOKIE_SECURE"],
+                           httponly=True, samesite="Lax")
 
 
 @auth.get("/auth/login")
 def login():
     if not current_app.config.get("CP_JWT_SECRET"):
         raise ApiError("sso_not_configured", 503)
-    session["login_state"] = secrets.token_urlsafe(32)
-    session["login_started"] = epoch_seconds()
     network = request.args.get('network', '')
     if network:
         from .models import LocalProofEndpoint
         endpoint = db.session.get(LocalProofEndpoint, network)
         if not endpoint or not endpoint.enabled:
             raise ApiError('network_login_not_configured', 409)
-    session['login_next'] = '/connect/' + network if network else '/'
-    callback = current_app.config["PUBLIC_URL"].rstrip("/") + "/auth/callback?" + urlencode({"state": session["login_state"]})
-    return redirect(current_app.config["CP_URL"].rstrip("/") + "/insider/jwt?" + urlencode({"redirect_url": callback}))
+    state = secrets.token_urlsafe(32)
+    destination = '/connect/' + network if network else '/'
+    callback = current_app.config["PUBLIC_URL"].rstrip("/") + LOGIN_CALLBACK + "?" + urlencode({"state": state})
+    response = redirect(current_app.config["CP_URL"].rstrip("/") + "/insider/jwt?" + urlencode({"redirect_url": callback}))
+    # Each top-level login needs its own cookie, including in two tabs started at once.
+    response.set_cookie(
+        LOGIN_COOKIE_PREFIX + state,
+        login_state_signer().dumps({"state": state, "started": epoch_seconds(), "destination": destination}),
+        max_age=LOGIN_STATE_TTL, path=LOGIN_COOKIE_PATH,
+        secure=current_app.config["SESSION_COOKIE_SECURE"], httponly=True, samesite="Lax",
+    )
+    return response
 
 
-@auth.get("/auth/callback")
+@auth.get(LOGIN_CALLBACK)
 def callback():
-    expected = session.pop("login_state", "")
-    started = session.pop("login_started", 0)
     supplied = request.args.get("state", "")
-    if not expected or not hmac.compare_digest(expected, supplied) or not 0 <= epoch_seconds() - started <= 300:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", supplied):
         raise ApiError("invalid_login_state", 403)
+    cookie_name = LOGIN_COOKIE_PREFIX + supplied
+    try:
+        attempt = login_state_signer().loads(request.cookies.get(cookie_name, ""))
+    except BadData:
+        raise ApiError("invalid_login_state", 403) from None
+    if attempt["state"] != supplied or not 0 <= epoch_seconds() - attempt["started"] <= LOGIN_STATE_TTL:
+        raise ApiError("invalid_login_state", 403)
+
+    @after_this_request
+    def clear_login_cookie(response):
+        delete_login_cookie(response, cookie_name)
+        return response
+
     token = request.args.get("token", "")
     if not token or len(token) > 8192:
         raise ApiError("invalid_login_token", 403)
@@ -155,10 +188,9 @@ def callback():
     user = update_identity(data)
     db.session.add(LoginTicket(digest=token_digest, expires_at=now() + timedelta(seconds=65)))
     db.session.commit()
-    destination = session.get('login_next', '/')
     session.clear()
     session.update(user_id=user.id, csrf=secrets.token_urlsafe(32))
-    return redirect(destination)
+    return redirect(attempt["destination"])
 
 
 @auth.get("/api/me")
@@ -186,4 +218,8 @@ def logout():
         audit(router.room_id, 'session.portal_logged_out', binding.id, actor=g.user)
     db.session.commit()
     session.clear()
-    return jsonify(ok=True)
+    response = jsonify(ok=True)
+    for name in request.cookies:
+        if name.startswith(LOGIN_COOKIE_PREFIX):
+            delete_login_cookie(response, name)
+    return response
