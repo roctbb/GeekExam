@@ -182,6 +182,91 @@ class PlatformRegressionTests(unittest.TestCase):
         self.assertEqual(another_browser.get(details).json['started_at'], first_detail['started_at'])
         self.assertEqual(student.get(details).status_code, 403)
 
+    def test_strict_attempt_rechecks_lan_and_releases_only_its_device_restriction(self):
+        with self.app.app_context():
+            db.session.add(PresenceConfig(test_id=1, require_guard=True, strict_mode=True,
+                                          guard_room_id='room', configured_by=1))
+            db.session.commit()
+        student = self.login(3)
+        proof_round = {'state': 'ready', 'items': [{'id': 'proof', 'token': 'token', 'url': 'https://lan/v1/browser-proof'}]}
+        at = utc_iso(datetime.utcnow())
+        candidate = dict(user_id=3, authorized=True, method='browser_lan_proof', session_id='session',
+                         device_id='device', router_id='router', restriction_id='lease', proved_at=at, last_confirmed_at=at)
+        def join_ticket(browser):
+            with patch('guard_client.call', return_value=proof_round):
+                ticket = browser.post('/api/join', json={'code': 'TEST'}).json['guard_proof']['ticket']
+            return dict(code='TEST', guard_ticket=ticket, proof_ids=['proof'])
+
+        join = join_ticket(student)
+        with patch('guard_client.call', side_effect=GuardUnavailable('restriction_pending')):
+            self.assertEqual(student.post('/api/join', json=join).status_code, 409)
+        with self.app.app_context():
+            self.assertIsNone(Attempt.query.filter_by(user_id=3).first())
+        with patch('guard_client.call', return_value=candidate):
+            joined = student.post('/api/join', json=join)
+            self.assertEqual(joined.status_code, 201)
+            attempt_id = joined.json['attempt_id']
+        url = f'/api/attempts/{attempt_id}'
+        socket = self.socketio.test_client(self.app, flask_test_client=student)
+        room = {'room': f'attempt_{attempt_id}'}
+        with patch('guard_client.call', return_value=proof_round):
+            challenge = socket.emit('join', room, callback=True)['guard_proof']
+        self.socketio.emit('answer_checked', {'checked_value': 'private'}, room=room['room'])
+        self.assertFalse(socket.get_received())
+        with patch('guard_client.call', return_value=candidate):
+            joined = socket.emit('join', {**room, 'guard': {'ticket': challenge['ticket'], 'proof_ids': ['proof']}}, callback=True)
+            self.assertEqual(joined, {'status': 'joined'})
+        socket.disconnect()
+        second = self.login(3)
+        self.assertEqual(second.get(url).status_code, 403)
+        rejoin = join_ticket(second)
+        with patch('guard_client.call', return_value={**candidate, 'device_id': 'other'}) as call:
+            self.assertEqual(second.post('/api/join', json=rejoin).status_code, 403)
+            self.assertEqual(call.call_args.kwargs['restriction'], dict(id='lease', device_id='device', router_id='router'))
+        with self.app.app_context():
+            answer_id = Answer.query.filter_by(attempt_id=attempt_id).one().id
+        save_url = f'/api/answers/{answer_id}'
+        with patch('guard_client.call', return_value=proof_round):
+            blocked = student.put(save_url, json={'value': {'text': '42'}})
+            self.assertEqual(blocked.status_code, 428)
+            ticket = blocked.json['guard_proof']['ticket']
+        headers = {'X-Guard-Ticket': ticket, 'X-Guard-Proofs': 'proof'}
+        self.assertEqual(student.get(url, headers=headers).status_code, 403)
+        with patch('guard_client.call', side_effect=GuardUnavailable('proof_not_ready')):
+            self.assertEqual(student.put(save_url, headers=headers, json={'value': {'text': '42'}}).status_code, 403)
+        with self.app.app_context():
+            self.assertIsNone(db.session.get(Answer, answer_id).value)
+        candidate['session_id'] = 'renewed-on-original-device'
+        with patch('guard_client.call', return_value=candidate):
+            self.assertEqual(student.put(save_url, headers=headers, json={'value': {'text': '42'}}).status_code, 200)
+        with self.app.app_context():
+            self.assertEqual(db.session.get(AttemptPresence, attempt_id).guard_session_id, candidate['session_id'])
+        with patch('guard_client.call', return_value=proof_round):
+            headers['X-Guard-Ticket'] = student.post(url+'/finish').json['guard_proof']['ticket']
+        with patch('guard_client.call', side_effect=[candidate, {'ok': True}]) as call:
+            self.assertEqual(student.post(url+'/finish', headers=headers).status_code, 200)
+            self.assertEqual(call.call_args.args[0], 'restrictions/sync')
+            self.assertEqual(call.call_args.kwargs, {'renew': [], 'release': ['lease']})
+        self.assertEqual(second.get(f'/api/my-attempts/{attempt_id}/results').status_code, 200)
+
+    def test_strict_restriction_renews_without_browser_until_teacher_stops_test(self):
+        from celery_tasks.presence import renew_restrictions
+        with self.app.app_context():
+            db.session.add(PresenceConfig(test_id=1, require_guard=True, strict_mode=True,
+                                          guard_room_id='room', configured_by=1))
+            db.session.add(AttemptPresence(attempt_id=1, guard_device_id='device', guard_router_id='router',
+                                           guard_session_id='session', restriction_id='lease'))
+            db.session.commit()
+        with patch('guard_client.call', return_value={'ok': True}) as call:
+            renew_restrictions.run()
+            call.assert_called_once_with('restrictions/sync', None, renew=['lease'], release=[])
+            call.reset_mock()
+            self.assertEqual(self.login(1, 'teacher').post('/api/tests/1/deactivate').status_code, 200)
+            call.assert_called_once_with('restrictions/sync', None, renew=[], release=['lease'])
+            call.reset_mock()
+            renew_restrictions.run()
+            call.assert_not_called()
+
     def test_guard_admission_rechecks_test_after_network_verification(self):
         with self.app.app_context():
             db.session.add(PresenceConfig(test_id=1, require_guard=True, guard_room_id='room', configured_by=1))

@@ -11,6 +11,7 @@ from .security import ApiError, authenticated, body, digest, integer, now, text
 from .routes import authorize_room, audit, is_fresh
 from .agents import authenticate_agent
 from .exam_presence import actor, exam_presence
+from .exam_restrictions import restrict_proved_device
 from .policy import active_session, stamp
 
 proof_api = Blueprint('browser_proof', __name__, url_prefix='/api/v1')
@@ -82,7 +83,7 @@ def proof_target(data):
 
 @exam_presence.post('/proofs/start')
 def start():
-    data = body({'actor_id', 'room_id', 'user_id', 'attempt_id', 'test_id', 'require_authorized', 'client_id'},
+    data = body({'actor_id', 'room_id', 'user_id', 'attempt_id', 'test_id', 'require_authorized', 'client_id', 'router_id'},
                 {'actor_id', 'room_id', 'user_id', 'client_id'})
     teacher = actor(data)
     room = authorize_room(text(data['room_id'], 36), teacher)
@@ -107,8 +108,10 @@ def start():
         BrowserProof.client_id == client_id, BrowserProof.expires_at > now()))
     if active:
         return jsonify(state='wait', retry_after_seconds=45, items=[])
-    endpoints = db.session.execute(db.select(LocalProofEndpoint).join(Router).where(
-        Router.room_id == room.id, LocalProofEndpoint.enabled.is_(True)).order_by(Router.id).limit(5)).scalars().all()
+    query = db.select(LocalProofEndpoint).join(Router).where(Router.room_id == room.id, LocalProofEndpoint.enabled.is_(True))
+    if 'router_id' in data:
+        query = query.where(Router.id == text(data['router_id'], 36))
+    endpoints = db.session.scalars(query.order_by(Router.id).limit(5)).all()
     if len(endpoints) > 4:
         raise ApiError('too_many_lan_endpoints', 409)
     items = []
@@ -206,13 +209,17 @@ def complete():
 
 @exam_presence.post('/proofs/consume')
 def consume():
-    data = body({'actor_id', 'room_id', 'user_id', 'attempt_id', 'test_id', 'require_authorized', 'client_id', 'proof_id'},
+    data = body({'actor_id', 'room_id', 'user_id', 'attempt_id', 'test_id', 'require_authorized', 'client_id', 'proof_id', 'restriction'},
                 {'actor_id', 'room_id', 'user_id', 'client_id', 'proof_id'})
     teacher = actor(data)
     room = authorize_room(text(data['room_id'], 36), teacher)
     scope, target_id = proof_target(data)
-    row = db.session.execute(db.select(BrowserProof).where(BrowserProof.id == text(data['proof_id'],36)).with_for_update()).scalar_one_or_none()
-    if not row or (row.room_id, row.user_id, row.scope, row.target_id, row.client_id) != (
+    proof_id = text(data['proof_id'], 36)
+    # Agent completion and policy sync lock the router first.
+    router = db.session.scalar(db.select(Router).join(BrowserProof).where(
+        BrowserProof.id == proof_id, Router.room_id == room.id).with_for_update(of=Router))
+    row = db.session.scalar(db.select(BrowserProof).where(BrowserProof.id == proof_id).with_for_update())
+    if not router or not row or (row.room_id, row.user_id, row.scope, row.target_id, row.client_id) != (
         room.id, integer(data['user_id']), scope, target_id, text(data['client_id'], 36)
     ):
         raise ApiError('invalid_proof', 403)
@@ -223,7 +230,7 @@ def consume():
     user = db.session.get(User,row.user_id)
     if not user or user.role_expires_at <= now():
         raise ApiError('identity_refresh_required',409)
-    device = db.session.get(Device,row.device_id); router = db.session.get(Router,row.router_id)
+    device = db.session.get(Device, row.device_id)
     endpoint = db.session.get(LocalProofEndpoint,router.id)
     session = db.session.get(NetworkSession,row.session_id)
     if not endpoint or not endpoint.enabled or endpoint.origin != row.endpoint_origin or router.room_id != room.id:
@@ -232,8 +239,13 @@ def consume():
         raise ApiError('fresh_observation_required',409)
     if scope != 'attempt' and session.method == 'browser_lan_proof':
         raise ApiError('device_not_authorized', 409)
+    restriction_id = None
+    if 'restriction' in data:
+        if scope != 'test' or user.role != 'student':
+            raise ApiError('strict_student_test_required', 403)
+        restriction_id = restrict_proved_device(row, router, device, data['restriction'])
     row.consumed_at = row.consumed_at or now()
     db.session.commit()
     return jsonify(session_id=session.id,user_id=row.user_id,device_id=device.id,router_id=router.id,
         last_confirmed_at=stamp(device.observed_at),proved_at=stamp(row.completed_at),method='browser_lan_proof',
-        authorized=scope != 'attempt')
+        authorized=scope != 'attempt', **({'restriction_id': restriction_id} if restriction_id else {}))

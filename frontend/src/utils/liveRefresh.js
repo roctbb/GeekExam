@@ -2,7 +2,7 @@
 // carry a versioned payload because they are not stored as final grades.
 export function createLiveRefresh({ socket, room, fetchSnapshot, applySnapshot,
   applyAnswerUpdate = () => {},
-  onError = () => {}, shouldPoll = () => true, pollOnError = true, interval = 5000,
+  proveSocket, onError = () => {}, shouldPoll = () => true, pollOnError = true, interval = 5000,
   page = globalThis.document, network = globalThis.window }) {
   let stopped = true, running = null, queued = false, timer = null
   const events = ['attempt_checked', 'attempt_finished', 'time_limit_updated']
@@ -38,7 +38,15 @@ export function createLiveRefresh({ socket, room, fetchSnapshot, applySnapshot,
   }
 
   function connect() {
-    socket.emit('join', { room }, reply => {
+    socket.emit('join', { room }, async reply => {
+      if (!stopped && reply?.guard_proof && proveSocket) {
+        try {
+          const { guard_ticket: ticket, proof_ids } = await proveSocket(reply.guard_proof)
+          if (!stopped) socket.emit('join', { room, guard: { ticket, proof_ids } }, ack => {
+            if (!stopped && ack?.error) onError(new Error('Guard не подтвердил подключение'))
+          })
+        } catch (error) { if (!stopped) onError(error) }
+      }
       if (stopped) return
       if (reply?.error) onError(new Error('Не удалось подписаться на обновления'))
       refresh()

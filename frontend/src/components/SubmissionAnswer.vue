@@ -2,7 +2,7 @@
   <div>
     <div v-if="error" class="alert alert-danger" role="alert">{{ error }}</div>
     <div v-if="materials.length" class="mb-3"><strong class="small">Материалы задания</strong>
-      <div v-for="file in materials" :key="file.id"><a :href="safeUrl(file.download_url)" target="_blank" rel="noopener">{{ file.path }}</a><span class="text-muted small" v-if="file.read_only"> · только чтение</span></div>
+      <div v-for="file in materials" :key="file.id"><AttemptDownload :url="file.download_url" :filename="file.path">{{ file.path }}</AttemptDownload><span class="text-muted small" v-if="file.read_only"> · только чтение</span></div>
     </div>
     <fieldset :disabled="readonly || uploading">
       <div v-if="canChooseMode || languages.length > 1" class="row g-2 mb-3">
@@ -30,7 +30,7 @@
           <label v-if="!readonly" class="d-block">Добавить файлы<input class="form-control mt-1" type="file" multiple :accept="config.allowed_extensions?.map(ext=>'.'+ext).join(',')" @change="upload" /></label>
           <p v-if="!readonly" class="form-text">До {{ config.max_files || 100 }} файлов, суммарно до {{ Math.round((config.max_total_bytes || 52428800)/1048576) }} МБ. ZIP, код, Excel и изображения — в зависимости от задания.</p>
           <ul class="list-unstyled mb-0"><li v-for="file in selectedFiles" :key="file.upload_id" class="d-flex gap-2 align-items-center flex-wrap my-2">
-            <span v-if="preview">{{ file.path }}</span><a v-else :href="`/api/answers/${answerId}/files/${file.upload_id}`" target="_blank" rel="noopener">{{ file.path || uploads[file.upload_id]?.path || 'Файл решения' }}</a>
+            <span v-if="preview">{{ file.path }}</span><AttemptDownload v-else :url="`/api/answers/${answerId}/files/${file.upload_id}`" :filename="file.path || uploads[file.upload_id]?.path">{{ file.path || uploads[file.upload_id]?.path || 'Файл решения' }}</AttemptDownload>
             <IconAction v-if="!readonly" icon="close" :label="file.path ? `Убрать файл ${file.path}` : 'Убрать файл'" @click="removeUpload(file.upload_id)" />
           </li></ul>
         </div>
@@ -44,6 +44,7 @@
 <script setup>
 import {computed,onMounted,onBeforeUnmount,ref} from 'vue'
 import api from '../api'
+import AttemptDownload from './AttemptDownload.vue'
 import CodeEditor from './CodeEditor.vue'
 import CheckResult from './CheckResult.vue'
 const props=defineProps({question:Object,modelValue:Object,answerId:Number,readonly:Boolean,checkResult:Object,preview:Boolean})
@@ -63,7 +64,6 @@ const editorFiles=computed(()=>(value.value.files || []).filter(file=>typeof fil
 const selectedFiles=computed(()=>(value.value.files || []).filter(file=>file.upload_id))
 const uploading=ref(false),error=ref(''),uploads=ref({}),materials=ref([])
 let disposed=false
-function safeUrl(url){try{const u=new URL(url,location.origin);return u.origin===location.origin?u.href:'#'}catch{return '#'}}
 function patch(fields){emit('update:modelValue',{...value.value,mode:mode.value,lang:language.value,...fields})}
 function setMode(next){const base={mode:next,lang:language.value,text:value.value.text || ''};if(next==='code')base.code=value.value.code || '';if(next==='project')base.files=value.value.files || [{path:config.value.entrypoint || 'main.py',content:value.value.code || ''}];if(['files','text'].includes(next))base.files=value.value.files || [];if(next==='repository'){base.repository_url=value.value.repository_url || '';base.repository_ref=value.value.repository_ref || ''}emit('update:modelValue',base)}
 function editFile(index,fields){patch({files:[...editorFiles.value.map((file,i)=>i===index?{...file,...fields}:file),...selectedFiles.value]})}

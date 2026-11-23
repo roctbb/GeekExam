@@ -125,6 +125,8 @@ def run(config, config_path, *, enforce=False, once=False, handover_path=None):
                 try:
                     proof_server = LanProofServer(config['browser_proof'],GuardClient(config['guard_url'],config['token'],timeout=4),observe,boot,
                                                   resolve_peer=driver.resolve_peer if captive else None)
+                    if enforce:
+                        driver.proof_endpoint = (proof_server.settings['listen'], proof_server.settings['port'])
                     proof_server.start()
                 except (RouterError,OSError,ValueError,KeyError,TypeError):
                     proof_server, proof_retry_at = None, start+60

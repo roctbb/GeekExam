@@ -7,7 +7,8 @@ from sqlalchemy.orm import joinedload
 from models import db, Test, TestGroup, Variant, Question, Attempt
 from auth import teacher_required, current_user_id
 from validation import validate_test_payload
-from attempt_lifecycle import mark_locked_attempt_finished, publish_attempt_finished
+from guard_client import sync_restrictions
+from attempt_lifecycle import restriction_ids, mark_locked_attempt_finished, publish_attempt_finished
 from question_results import common_wrong_answers, question_results, question_review_details
 
 tests_bp = Blueprint('tests', __name__)
@@ -377,12 +378,14 @@ def extend_test_time(test_id):
 @tests_bp.route('/api/tests/<int:test_id>', methods=['DELETE'])
 @teacher_required
 def delete_test(test_id):
-    test = Test.query.get_or_404(test_id)
+    test = Test.query.filter_by(id=test_id).with_for_update().first_or_404()
+    handles = restriction_ids([attempt.id for attempt in test.attempts])
     for attempt in list(test.attempts):
         db.session.delete(attempt)
     db.session.flush()
     db.session.delete(test)
     db.session.commit()
+    sync_restrictions(release=handles)
     return '', 204
 
 
@@ -414,7 +417,9 @@ def deactivate_test(test_id):
     for attempt in attempts:
         if mark_locked_attempt_finished(attempt, now):
             finished.append((attempt.id, attempt.finished_at))
+    handles = restriction_ids([attempt_id for attempt_id, _ in finished])
     db.session.commit()
+    sync_restrictions(release=handles)
     for attempt_id, finished_at in finished:
         publish_attempt_finished(attempt_id, finished_at)
     return jsonify({'is_active': False, 'finished_attempts': len(finished)})

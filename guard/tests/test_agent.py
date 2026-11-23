@@ -188,6 +188,17 @@ class RouterSimulator(Enforcer):
         raise AssertionError(path)
 
 
+def test_restricted_acl_keeps_the_local_proof_listener_reachable(policy, observed):
+    driver = RouterSimulator()
+    driver.proof_endpoint = ('192.168.2.123', 18766)
+    policy['devices'][0]['choices'] = [{'profile': 'platform_only', 'when': 'always',
+                                        'requires_session': True, 'expires_at': None}]
+    driver.apply(policy, [observed], NOW)
+    assert any(row.get('destination') == '192.168.2.123' and row.get('destination-port') == '18766'
+               and row['action'] == 'permit' for row in driver.rows)
+    assert not any(row['action'] == 'permit' and row['protocol'] == 'ip' for row in driver.rows)
+
+
 def test_driver_switches_own_banks_and_preserves_unrelated_acl(policy, observed):
     driver = RouterSimulator()
     driver.rows = [{"acl":"administrator_rules","action":"deny"}]

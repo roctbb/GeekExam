@@ -106,3 +106,56 @@ test('Guard-protected join stays on the entry page until network authorization i
   await expect(page).toHaveURL(/\/attempt\/1$/)
   expect(localProofs).toBe(2)
 })
+
+test('strict access selects a classroom and persists across reloads', async ({ page }) => {
+  const state = await mockPlatform(page, 'teacher')
+  await page.goto('/admin/tests/1')
+  const access = page.getByRole('region', { name: 'Доступ к тесту' })
+  const strict = access.getByRole('checkbox', { name: 'Строгий режим' })
+  await strict.check()
+  await expect(access.getByRole('checkbox', { name: 'Требовать авторизацию устройства в Guard' })).toBeDisabled()
+  await access.getByRole('combobox', { name: 'Кабинет Guard' }).selectOption('room-a')
+  await access.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect.poll(() => state.presence.config).toMatchObject({ strict_mode: true, require_guard: true, room_id: 'room-a' })
+  await page.reload()
+  await expect(strict).toBeChecked()
+})
+
+test('strict attempt proves a direct open and an autosave separately', async ({ page }) => {
+  const state = await mockPlatform(page)
+  state.attempt.strict_mode = true
+  let proofCount = 0, inClassroom = true
+  const verified = new Set()
+  const local = 'https://lan.example.test/v1/browser-proof'
+  await page.route(local, async route => {
+    if (route.request().method() === 'POST') verified.add(route.request().postDataJSON().token)
+    await route.fulfill({ status: 200, headers: {
+      'Access-Control-Allow-Origin': 'http://127.0.0.1:4178',
+      'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'Content-Type',
+    }, json: { state: 'proved' } })
+  })
+  const guard = async route => {
+    const token = route.request().headers()['x-guard-ticket']
+    if (token && verified.delete(token)) {
+      if (inClassroom) return route.fallback()
+      return route.fulfill({ status: 403, json: { error: 'Подключитесь к сети кабинета.', error_code: 'guard_authorization_required' } })
+    }
+    const id = String(++proofCount)
+    await route.fulfill({ status: 428, json: { guard_proof: { ticket: id, items: [{ id, token: id, url: local }] } } })
+  }
+  await page.route('**/api/attempts/1', guard)
+  await page.route('**/api/answers/1', guard)
+  await page.goto('/attempt/1')
+  await expect(page.getByText('Строгий режим ·', { exact: false })).toBeVisible()
+  const before = proofCount
+  await page.locator('textarea, input[type=text]').first().fill('42')
+  await expect.poll(() => state.saves.length).toBe(1)
+  expect(proofCount).toBeGreaterThan(before)
+  inClassroom = false
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(page.getByText('Подключитесь к сети кабинета.')).toBeVisible()
+  await expect(page.getByText('Строгий режим ·', { exact: false })).not.toBeVisible()
+  inClassroom = true
+  await page.getByRole('button', { name: 'Проверить подключение' }).click()
+  await expect(page.getByText('Строгий режим ·', { exact: false })).toBeVisible()
+})

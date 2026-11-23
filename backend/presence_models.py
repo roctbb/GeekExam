@@ -12,6 +12,7 @@ class PresenceConfig(db.Model):
     test_id = db.Column(db.Integer, db.ForeignKey('tests.id',ondelete='CASCADE'), primary_key=True)
     enabled = db.Column(db.Boolean, nullable=False, default=True)
     require_guard = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    strict_mode = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     guard_room_id = db.Column(db.String(36))
     guard_room_name = db.Column(db.String(120))
     configured_by = db.Column(db.Integer, db.ForeignKey('users.id'))
@@ -46,6 +47,7 @@ class PresenceHeartbeat(db.Model):
 class AttemptPresence(db.Model):
     __tablename__ = 'attempt_presence'
     attempt_id = db.Column(db.Integer,db.ForeignKey('attempts.id',ondelete='CASCADE'),primary_key=True)
+    restriction_id = db.Column(db.String(36))
     guard_session_id = db.Column(db.String(36))
     guard_device_id = db.Column(db.String(36))
     guard_router_id = db.Column(db.String(36))

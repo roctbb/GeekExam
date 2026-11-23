@@ -55,3 +55,17 @@ def prune():
         ids = db.select(Attempt.id).where(Attempt.finished_at < cutoff)
         db.session.execute(db.delete(PresenceHeartbeat).where(PresenceHeartbeat.attempt_id.in_(ids)))
         db.session.commit()
+
+
+@celery.task(name='celery_tasks.presence.renew_restrictions', expires=30, ignore_result=True)
+def renew_restrictions():
+    from guard_client import sync_restrictions
+    from manage import app
+    from models import Attempt, db
+    from presence_models import AttemptPresence
+    with app.app_context():
+        handles = db.session.scalars(db.select(AttemptPresence.restriction_id).join(
+            Attempt, Attempt.id == AttemptPresence.attempt_id).where(
+            Attempt.finished_at.is_(None), AttemptPresence.restriction_id.is_not(None))).all()
+        db.session.rollback()
+        sync_restrictions(renew=handles)

@@ -163,3 +163,79 @@ def test_teacher_scope_revoked_before_completion_and_identity_expired_before_con
     with app.app_context():
         db.session.get(User,4).role_expires_at=app.clock()-timedelta(seconds=1);db.session.commit()
     assert exam(app,'consume',proof_id=item['id']).status_code==409
+
+
+def test_strict_device_policy_waits_for_agent_and_preserves_other_grants(app, login, enroll):
+    from datetime import timezone
+    from guard_agent.policy import profile_for
+    from guard_service.models import DeviceOverride, ExamRestriction
+
+    headers, item = setup(app, login, enroll, test_id=10)
+    device = device_id(app)
+    assert login(1).post(f'/api/v1/devices/{device}/binding', headers=CSRF,
+                         json={'epoch': 'connection-1', 'confirmed': True, 'user_id': 4}).status_code == 201
+    assert complete(app, headers, item).status_code == 200
+    proof = dict(test_id=10, proof_id=item['id'], restriction={})
+    assert exam(app, 'consume', **proof).json['error'] == 'enforcement_unavailable'
+    with app.app_context():
+        db.session.add(DeviceOverride(device_id=device, reason='Studio', created_by=1))
+        db.session.commit()
+    primary = observation()['devices'][0]
+    other = {**primary, 'mac': '02:00:00:00:00:02', 'ip': '192.0.2.140'}
+    def policy(sequence):
+        return sync(app, headers, observation(sequence=sequence, mode='enforce', devices=[primary, other],
+                                              capabilities={'ipv4_filter': True}))
+
+    def profile(document, observed, at):
+        row = next(row for row in document['devices'] if row['mac'] == observed['mac'])
+        return profile_for(row, observed, False, at.replace(tzinfo=timezone.utc))
+
+    observed = policy(1)
+    other_device = next(row['id'] for row in observed['policy']['devices'] if row['mac'] == other['mac'])
+    assert login(1).post(f'/api/v1/devices/{other_device}/binding', headers=CSRF,
+                         json={'epoch': 'connection-1', 'confirmed': True, 'user_id': 4}).status_code == 201
+    before = policy(2)
+    assert profile(before['policy'], other, app.clock()) == 'full'
+    assert profile(before['policy'], primary, app.clock()) == 'full'
+    assert exam(app, 'consume', **proof).json['error'] == 'restriction_pending'
+    applied = policy(3)
+    assert profile(applied['policy'], other, app.clock()) == profile(before['policy'], other, app.clock())
+    assert profile(applied['policy'], primary, app.clock()) == 'platform_only'
+    assert profile(applied['policy'], primary, app.clock()+timedelta(minutes=4)) == 'full'
+    assert exam(app, 'consume', **proof).json['error'] == 'restriction_pending'
+    def acknowledge(result):
+        report = app.test_client().post('/api/v1/agent/report', headers=headers, json={
+            'id': str(uuid.uuid4()), 'revision': result['policy']['revision'], 'policy_hash': result['policy_hash'],
+            'boot_id': 'boot-one', 'mode': 'enforce', 'verified': True, 'connections_revoked': False})
+        assert report.status_code == 200
+    acknowledge(applied)
+    verified = exam(app, 'consume', **proof)
+    assert verified.status_code == 200
+    handle = verified.json['restriction_id']
+    assert exam(app, 'consume', **proof).status_code == 409
+    wrong = exam(app, 'start', test_id=10, client_id='another-device').json['items'][0]
+    assert complete(app, headers, wrong, mac=other['mac'], peer_ip=other['ip']).status_code == 200
+    denied = exam(app, 'consume', test_id=10, client_id='another-device', proof_id=wrong['id'],
+                  restriction={'id': handle, 'device_id': device, 'router_id': 'router-a'})
+    assert denied.json['error'] == 'different_device'
+    item2 = exam(app, 'start', test_id=11, client_id='second').json['items'][0]
+    assert complete(app, headers, item2).status_code == 200
+    overlap = dict(test_id=11, client_id='second', proof_id=item2['id'], restriction={})
+    assert exam(app, 'consume', **overlap).json['error'] == 'restriction_pending'
+    acknowledge(policy(4))
+    other_test = exam(app, 'consume', **overlap)
+    second_handle = other_test.json['restriction_id']
+    url = '/api/v1/internal/exams/network/restrictions/sync'
+    key = service_header(app, 'EXAM_SERVICE_SECRET', 'guard:exams', 'geekexam')
+    def reconcile(renew=(), release=()):
+        assert app.test_client().post(url, headers=key, json={'renew': list(renew), 'release': list(release)}).status_code == 200
+    assert app.test_client().post(url, json={'renew': [], 'release': [handle]}).status_code == 401
+    reconcile(release=[handle])
+    assert profile(policy(5)['policy'], primary, app.clock()) == 'platform_only'
+    app.clock.value += timedelta(minutes=2)
+    reconcile(renew=[second_handle, handle])
+    with app.app_context():
+        assert db.session.get(ExamRestriction, handle) is None
+        assert db.session.get(ExamRestriction, second_handle).expires_at > app.clock()+timedelta(minutes=2)
+    reconcile(release=[second_handle, handle])
+    assert profile(policy(6)['policy'], primary, app.clock()) == 'full'

@@ -260,6 +260,7 @@ def settings_view(config):
     return {'guard_configured': guard_client.configured(),
             'config': {'enabled': config.enabled if config else True,
                        'require_guard': bool(config and config.require_guard),
+                       'strict_mode': bool(config and config.strict_mode),
                        'room_id': config.guard_room_id if config else None,
                        'room_name': config.guard_room_name if config else None,
                        'version': config.version if config else 0}}

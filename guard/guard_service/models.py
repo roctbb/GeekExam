@@ -113,6 +113,16 @@ class NetworkSession(db.Model):
     created_by = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
 
 
+class ExamRestriction(db.Model):
+    id = db.Column(db.String(36), primary_key=True, default=uid)
+    test_id = db.Column(db.Integer, nullable=False)
+    user_id = db.Column(db.Integer, nullable=False)
+    device_id = db.Column(db.String(36), db.ForeignKey("device.id"), nullable=False, index=True)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    minimum_revision = db.Column(db.Integer, nullable=False)
+    __table_args__ = (db.UniqueConstraint("test_id", "user_id"),)
+
+
 class StudentRule(db.Model):
     session_id = db.Column(db.String(36), db.ForeignKey("network_session.id"), primary_key=True)
     profile = db.Column(db.String(20), nullable=False)

@@ -5,6 +5,12 @@ from models import db, Answer, Attempt
 from presence_service import finish_monitoring
 
 
+def restriction_ids(attempt_ids):
+    from presence_models import AttemptPresence
+    return db.session.scalars(db.select(AttemptPresence.restriction_id).where(
+        AttemptPresence.attempt_id.in_(attempt_ids), AttemptPresence.restriction_id.is_not(None))).all()
+
+
 def attempt_deadline(attempt):
     if attempt.test.time_limit is not None and attempt.started_at is not None:
         return attempt.started_at + timedelta(minutes=attempt.test.time_limit)
@@ -57,7 +63,10 @@ def finish_locked_attempt(attempt, now=None):
     if not mark_locked_attempt_finished(attempt, now):
         return False
     attempt_id, finished_at = attempt.id, attempt.finished_at
+    handles = restriction_ids([attempt_id])
     db.session.commit()
+    from guard_client import sync_restrictions
+    sync_restrictions(release=handles)
     publish_attempt_finished(attempt_id, finished_at)
     return True
 

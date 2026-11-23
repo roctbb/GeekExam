@@ -1,4 +1,4 @@
-"""Authenticated, classroom-scoped evidence for GeekExam. No device control here."""
+"""Authenticated, classroom-scoped network evidence for GeekExam."""
 from datetime import timedelta
 
 from flask import Blueprint, jsonify

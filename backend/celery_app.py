@@ -23,6 +23,7 @@ celery.conf.update(
     },
     beat_schedule={
         'send-wifi-alerts': {'task': 'celery_tasks.presence.notify', 'schedule': 5.0},
+        'renew-exam-restrictions': {'task': 'celery_tasks.presence.renew_restrictions', 'schedule': 30.0},
         'collect-presence': {'task': 'celery_tasks.presence.collect', 'schedule': 5.0},
         'prune-presence-samples': {'task': 'celery_tasks.presence.prune', 'schedule': 86400.0},
         'recover-execution-outbox': {'task': 'celery_tasks.execution.recover_executions', 'schedule': 60.0},

@@ -85,7 +85,7 @@ def rule(action, protocol, source="0.0.0.0", destination="0.0.0.0", port=None, s
     return row
 
 
-def compile_rules(document, interface, gateway, network, observations, now, *, session_grants=True):
+def compile_rules(document, interface, gateway, network, observations, now, *, session_grants=True, proof_endpoint=None):
     segment = next(s for s in document["segments"] if s["interface"] == interface)
     if segment["purpose"] != "student":
         raise RouterError("refusing_nonstudent_interface")
@@ -106,6 +106,9 @@ def compile_rules(document, interface, gateway, network, observations, now, *, s
     # Crucially this also covers new, unknown and static-IP clients on this bridge.
     for endpoint in document["resources"]:
         rules.append(rule("permit", "tcp", destination=endpoint["ip"], port=endpoint["port"]))
+    if proof_endpoint:
+        address, port = proof_endpoint
+        rules.append(rule("permit", "tcp", destination=address, port=port))
     rules.extend([rule("permit", "udp", destination=gateway, port=53),
                   rule("permit", "tcp", destination=gateway, port=53),
                   rule("permit", "udp", destination=gateway, port=67, source_port=68),

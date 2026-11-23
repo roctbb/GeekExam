@@ -10,11 +10,13 @@ from math import isclose
 from auth import api_login_required, teacher_required, current_user_id, current_role
 from models import db, Test, Attempt, Answer, Variant
 from checkers.check_types.exact import normalize_text
-from attempt_lifecycle import finish_locked_attempt
+from attempt_lifecycle import finish_locked_attempt, restriction_ids
+from guard_client import sync_restrictions
 from presence_models import PresenceConfig
 import guard_admission as guard
 
 attempts_bp = Blueprint('attempts', __name__)
+attempts_bp.before_app_request(guard.verify_request_proof)
 
 
 def _topic_from_question(question):
@@ -170,12 +172,14 @@ def _attempt_detail(attempt, include_check_config=False):
                 question['check_config'] = public_check_config(q)
         questions.append(question)
 
+    config = db.session.get(PresenceConfig, attempt.test_id)
     return {
         'id': attempt.id,
         'test_id': attempt.test_id,
         'test_title': attempt.test.title,
         'variant_id': attempt.variant_id,
-        'guard_required': guard.requires_guard(db.session.get(PresenceConfig, attempt.test_id)),
+        'strict_mode': bool(config and config.strict_mode),
+        'guard_required': guard.requires_guard(config),
         'started_at': utc_iso(attempt.started_at),
         'finished_at': utc_iso(attempt.finished_at),
         'is_checked': attempt.is_checked,
@@ -226,7 +230,7 @@ def join_test():
 
     admission = None
     if guard.requires_guard(config):
-        admission = guard.Admission.for_test(test, config, user_id)
+        admission = guard.Admission.for_test(test, config, user_id, existing)
         if 'guard_ticket' not in data and 'proof_ids' not in data:
             return guard.start_proof(admission)
         candidate, proof_id = guard.consume_proof(admission, data.get('guard_ticket'), data.get('proof_ids'))
@@ -234,9 +238,9 @@ def join_test():
         if not test:
             return jsonify(error='Тест не найден или не активен'), 404
         config = db.session.get(PresenceConfig, test.id)
-        if not guard.requires_guard(config) or guard.Admission.for_test(test, config, user_id) != admission:
-            return guard.admission_error('Настройки доступа изменились. Войдите в тест ещё раз.', 409)
         existing = Attempt.query.filter_by(test_id=test.id, user_id=user_id).with_for_update().first()
+        if not guard.requires_guard(config) or guard.Admission.for_test(test, config, user_id, existing) != admission:
+            return guard.admission_error('Настройки доступа изменились. Войдите в тест ещё раз.', 409)
         if existing:
             if existing.finished_at:
                 return jsonify(error='Вы уже проходили этот тест', attempt_id=existing.id), 422
@@ -282,9 +286,11 @@ def join_test():
 @attempts_bp.route('/api/attempts/<int:attempt_id>', methods=['DELETE'])
 @teacher_required
 def delete_attempt(attempt_id):
-    attempt = Attempt.query.get_or_404(attempt_id)
+    attempt = Attempt.query.filter_by(id=attempt_id).with_for_update().first_or_404()
+    handles = restriction_ids([attempt.id])
     db.session.delete(attempt)
     db.session.commit()
+    sync_restrictions(release=handles)
     from socket_events import publish_attempt_change
     publish_attempt_change(attempt)
     return '', 204

@@ -6,11 +6,16 @@ export async function sendLocalProof(item, { fetchLocal = fetch, signal } = {}) 
   }
   let confirmed = false
   try {
-    const response = await fetchLocal(url.href, {
+    const options = {
       method: 'POST', mode: 'cors', credentials: 'omit', cache: 'no-store', redirect: 'error',
       referrerPolicy: 'no-referrer', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: item.token }), signal,
-    })
+    }
+    let response = await fetchLocal(url.href, options)
+    for (let retry = 0; response.status === 429 && retry < 3 && !signal?.aborted; retry++) {
+      await new Promise(resolve => setTimeout(resolve, (retry + 1) * (250 + Math.random() * 350)))
+      response = await fetchLocal(url.href, options)
+    }
     confirmed = response.ok
   } catch { /* A lost response does not mean the agent failed to prove the request. */ }
   return { id: item.id, confirmed }
@@ -70,5 +75,30 @@ export function createAutoDeviceBinding({ start, finish, fetchLocal = fetch, onC
     },
     retry() { if (!stopped && !bound) { cancel(retry); run() } },
     stop() { stopped = true; cancel(retry); for (const control of controllers) control.abort() },
+  }
+}
+
+export async function proveInClassroom({ ticket, items }) {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 12000)
+  try {
+    const results = await Promise.allSettled(items.map(item => sendLocalProof(item, { signal: controller.signal })))
+    const candidates = results.filter(row => row.status === 'fulfilled').map(row => row.value)
+    candidates.sort((a, b) => Number(b.confirmed) - Number(a.confirmed))
+    return { guard_ticket: ticket, proof_ids: candidates.map(candidate => candidate.id) }
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+// The agent reports ACL application asynchronously. Only retry a request the server
+// explicitly rejected before consuming its proof or executing the operation.
+export async function waitForGuardPolicy(send) {
+  const deadline = Date.now() + 30000
+  while (true) {
+    try { return await send() } catch (error) {
+      if (error.response?.data?.error_code !== 'guard_restriction_pending' || Date.now() >= deadline) throw error
+      await new Promise(resolve => setTimeout(resolve, 1500))
+    }
   }
 }

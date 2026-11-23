@@ -1,10 +1,22 @@
 import axios from 'axios'
+import { proveInClassroom, waitForGuardPolicy } from './utils/autoDeviceBinding'
 
 const api = axios.create({ baseURL: '/api', withCredentials: true, timeout: 15000 })
 
 api.interceptors.response.use(
   r => r,
-  err => {
+  async err => {
+    const response = err.response
+    // Downloads use responseType=blob, including when the server sends a JSON challenge.
+    if (response?.data instanceof Blob && response.data.type.includes('application/json')) {
+      response.data = JSON.parse(await response.data.text())
+    }
+    if (response?.status === 428 && response.data?.guard_proof && !err.config.headers['X-Guard-Ticket']) {
+      const proof = await proveInClassroom(response.data.guard_proof)
+      err.config.headers['X-Guard-Ticket'] = proof.guard_ticket
+      err.config.headers['X-Guard-Proofs'] = proof.proof_ids.join(',')
+      return waitForGuardPolicy(() => api.request(err.config))
+    }
     if (err.response?.status === 401) {
       window.location.href = '/auth/login?next=' + encodeURIComponent(window.location.pathname)
     }
@@ -67,6 +79,7 @@ export default {
   executionHistory: id => api.get(`/answers/${id}/executions`),
   answerFiles: id => api.get(`/answers/${id}/files`),
   uploadAnswerFile: (id, file) => {const data=new FormData();data.append('file',file);return api.post(`/answers/${id}/files`,data,{timeout:120000})},
+  download: url => api.get(url, { baseURL: '', responseType: 'blob' }),
   taskFiles: url => api.get(url, {baseURL:''}),
   questionFiles: id => api.get(`/questions/${id}/files`),
   uploadQuestionFile: (id,data) => api.post(`/questions/${id}/files`,data,{timeout:120000}),

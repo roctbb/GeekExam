@@ -180,7 +180,7 @@ class LanProofServer:
                             diagnostic('lan_nat_peer_resolved')
                     # Several pupils share the router's translated address.
                     # Rate limits apply to the verified original peer instead.
-                    if not owner.admit(str(peer)):
+                    if not owner.admit(str(peer), self.path):
                         self.reply(429);return
                     context = {'token':data['token'],'origin':self.headers['Origin'],'endpoint_origin':owner.settings['origin']}
                     operation = 'network-login' if self.path == '/v1/network-login' else 'proofs'
@@ -232,16 +232,19 @@ class LanProofServer:
         self.server.socket.context = context
         self.cert_stamp = stamp
 
-    def admit(self, peer):
+    def admit(self, peer, path):
         at = time.monotonic()
         with self.lock:
             self.recent = {key:values for key,values in self.recent.items() if values and values[-1] > at-60}
-            if peer not in self.recent and len(self.recent) >= 1024:
+            bucket = (peer, path)
+            if bucket not in self.recent and len(self.recent) >= 1024:
                 return False
-            values = [value for value in self.recent.get(peer,[]) if value > at-60]
-            if len(values) >= 12:
+            values = [value for value in self.recent.get(bucket,[]) if value > at-60]
+            # Strict attempts prove individual reads and autosaves on the LAN.
+            limit = 120 if path == '/v1/browser-proof' else 12
+            if len(values) >= limit:
                 return False
-            self.recent[peer] = values+[at]
+            self.recent[bucket] = values+[at]
         return True
 
     def start(self):

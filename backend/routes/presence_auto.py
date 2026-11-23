@@ -16,7 +16,7 @@ def context(attempt_id, data):
         abort(403)
     if attempt.finished_at:
         abort(410)
-    if not attempt_access_allowed(attempt):
+    if not attempt_access_allowed(attempt, presence_only=True):
         abort(admission_error())
     client = valid_client(attempt,data)
     if (service.now()-client.last_seen_at).total_seconds() > service.HEARTBEAT_TTL:
@@ -30,7 +30,7 @@ def context(attempt_id, data):
 def start(attempt_id):
     data = body({'client_id','token'})
     attempt,client,config = context(attempt_id,data)
-    if not requires_guard(config) or not config.enabled or not config.guard_room_id:
+    if not requires_guard(config) or config.strict_mode or not config.enabled or not config.guard_room_id:
         return jsonify(state='disabled',reason='room_not_configured',items=[])
     state = db.session.get(AttemptPresence,attempt_id)
     if state and state.guard_session_id and state.bound_client_id == client.id and not needs_new_proof(state, client):
@@ -53,7 +53,7 @@ def finish(attempt_id):
     if not isinstance(data.get('proof_id'),str) or len(data['proof_id']) > 36:
         abort(422)
     attempt,client,config = context(attempt_id,data)
-    if not requires_guard(config) or not config.enabled or not config.guard_room_id:
+    if not requires_guard(config) or config.strict_mode or not config.enabled or not config.guard_room_id:
         abort(409)
     test_id,room_id,version,actor_id = attempt.test_id,config.guard_room_id,config.version,config.configured_by
     user_id,client_id = attempt.user_id,client.id
@@ -84,7 +84,7 @@ def finish(attempt_id):
             db.session.commit()
             return jsonify(state='different_device',error='Эта попытка уже привязана к другому устройству. Сообщите преподавателю.'),409
         if needs_new_proof(state, client) and state.guard_session_id != candidate['session_id']:
-            if not attempt_access_allowed(attempt):
+            if not attempt_access_allowed(attempt, presence_only=True):
                 abort(admission_error())
             admission = Admission.for_test(attempt.test, config, user_id)
             record_binding(attempt, admission, candidate, data['proof_id'], client_code=client_id[:8].upper())

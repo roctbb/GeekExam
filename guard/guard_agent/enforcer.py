@@ -51,6 +51,8 @@ def same_rules(actual, expected):
 
 
 class Enforcer(RciClient):
+    proof_endpoint = None
+
     def __init__(self, *args, router_id, interfaces, **kwargs):
         super().__init__(*args, **kwargs)
         self.interfaces = set(interfaces)
@@ -156,7 +158,8 @@ class Enforcer(RciClient):
         planned = []
         for interface in sorted(self.interfaces):
             gateway, network, attached = self.inspect(interface)
-            rules = compile_rules(policy, interface, gateway, network, observations, now, session_grants=session_grants)
+            rules = compile_rules(policy, interface, gateway, network, observations, now, session_grants=session_grants,
+                                  proof_endpoint=self.proof_endpoint)
             planned.append((interface, rules, attached))
         if not planned:
             raise RouterError("no_student_interfaces_configured")

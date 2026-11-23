@@ -41,7 +41,19 @@ def register_socket_handlers(socketio):
         attempt = db.session.get(Attempt, int(match.group(1)))
         if not attempt or (attempt.user_id != user_id and session.get('role') not in ('teacher', 'admin')):
             return {'error': 'Forbidden'}
-        if session.get('role') not in ('teacher', 'admin') and not attempt_access_allowed(attempt):
-            return {'error': 'Forbidden'}
+        if session.get('role') not in ('teacher', 'admin'):
+            from werkzeug.exceptions import HTTPException
+            proof = data.get('guard', {})
+            if not isinstance(proof, dict):
+                return {'error': 'Forbidden'}
+            try:
+                access = attempt_access_allowed(attempt, socket_proof=proof)
+            except HTTPException as error:
+                response = error.get_response()
+                if response.status_code == 428:
+                    return response.get_json()
+                return {'error': 'Forbidden'}
+            if not access:
+                return {'error': 'Forbidden'}
         join_room(room)
         return {'status': 'joined'}

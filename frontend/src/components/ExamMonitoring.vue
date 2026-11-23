@@ -23,7 +23,12 @@
       <form v-if="settings && data?.config" class="border-top mt-3 pt-3" @submit.prevent="saveConfig">
         <div class="form-check mb-2"><input id="monitor-enabled" v-model="enabled" type="checkbox" class="form-check-input" :disabled="saving || requireGuard" @change="dirty = true"><label class="form-check-label" for="monitor-enabled">Учитывать связь во время теста</label></div>
         <div class="form-check mb-2">
-          <input id="monitor-require-guard" v-model="requireGuard" type="checkbox" class="form-check-input" :disabled="saving" @change="changeGuardRequirement">
+          <input id="monitor-strict" v-model="strictMode" type="checkbox" class="form-check-input" :disabled="saving" @change="changeStrictMode">
+          <label class="form-check-label" for="monitor-strict">Строгий режим</label>
+          <p class="form-text mb-0">Попытка закрепляется за одним устройством в сети кабинета. До сдачи на нём доступны только разрешённые ресурсы.</p>
+        </div>
+        <div class="form-check mb-2">
+          <input id="monitor-require-guard" v-model="requireGuard" type="checkbox" class="form-check-input" :disabled="saving || strictMode" @change="changeGuardRequirement">
           <label class="form-check-label" for="monitor-require-guard">Требовать авторизацию устройства в Guard</label>
         </div>
         <template v-if="requireGuard">
@@ -57,7 +62,7 @@
           <p v-if="current?.guard?.bound" class="small text-muted mb-0">Проверка Guard: {{ fmt(current.guard.checked_at) || 'ожидается' }}. {{ reasons[current.guard.reason] || '' }}</p>
         </div>
       </div>
-      <details v-if="!selected.finished_at && data?.config?.require_guard && data.config.enabled !== false" class="border rounded p-3 mb-3" @toggle="bindingToggle">
+      <details v-if="!selected.finished_at && !data?.config?.strict_mode && data?.config?.require_guard && data.config.enabled !== false" class="border rounded p-3 mb-3" @toggle="bindingToggle">
         <summary class="fw-semibold">Подтвердить устройство ученика</summary>
         <p class="small text-muted mt-2">Сначала привяжите устройство к этому ученику в <a href="https://guard.geekclass.ru" target="_blank" rel="noopener">Guard</a>. Затем сверьте код на экране теста и выберите именно это устройство.</p>
         <button class="btn btn-sm btn-outline-secondary mb-2" :disabled="candidateLoading" @click="loadCandidates">{{ candidateLoading ? 'Загрузка…' : 'Обновить устройства' }}</button>
@@ -108,6 +113,7 @@ import { formatDateTime as fmt } from '../utils/dates'
 const props = defineProps({ testId: [String, Number], data: Object, stale: Boolean, error: String, settingsOnly: Boolean })
 const emit = defineEmits(['refresh'])
 const settings = ref(props.settingsOnly), rooms = ref([]), roomId = ref(null), enabled = ref(true), requireGuard = ref(false)
+const strictMode = ref(false)
 const dirty = ref(false), draftVersion = ref(0), saving = ref(false), actionError = ref('')
 const dialog = ref(null), selected = ref(null), events = ref([]), historyLoading = ref(false), historyError = ref(''), notes = ref({}), reviewing = ref(null)
 const candidates = ref([]), candidateError = ref(''), candidateLoading = ref(false), sessionId = ref(''), clientId = ref(''), confirmed = ref(false), binding = ref(false)
@@ -123,6 +129,7 @@ const notificationLabels = { pending: 'В очереди', sent: 'Отправл
 function applyConfig(config) {
   roomId.value = config.room_id
   enabled.value = config.enabled
+  strictMode.value = Boolean(config.strict_mode)
   requireGuard.value = config.require_guard
   draftVersion.value = config.version
 }
@@ -135,6 +142,10 @@ watch(() => props.data?.config, config => {
 watch(() => props.data, () => { if (selected.value) loadHistory() })
 async function loadRooms() { try { rooms.value = (await api.getPresenceRooms()).data.items; actionError.value = '' } catch { actionError.value = 'Нет связи с Guard или нет доступа к кабинетам. Изменения не отправлены.' } }
 function toggleSettings() { settings.value = !settings.value; if (settings.value && requireGuard.value && props.data?.guard_configured) loadRooms() }
+function changeStrictMode() {
+  if (strictMode.value) requireGuard.value = true
+  changeGuardRequirement()
+}
 function changeGuardRequirement() {
   dirty.value = true
   if (requireGuard.value) enabled.value = true
@@ -145,7 +156,7 @@ async function saveConfig() {
   saving.value = true; actionError.value = ''
   try {
     const { data } = await api.configurePresence(props.testId, {
-      version: draftVersion.value, enabled: enabled.value, room_id: roomId.value, require_guard: requireGuard.value,
+      version: draftVersion.value, enabled: enabled.value, room_id: roomId.value, require_guard: requireGuard.value, strict_mode: strictMode.value,
     })
     applyConfig(data.config)
     dirty.value = false

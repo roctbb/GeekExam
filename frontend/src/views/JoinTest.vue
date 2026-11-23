@@ -21,7 +21,7 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '../api'
-import { sendLocalProof } from '../utils/autoDeviceBinding'
+import { proveInClassroom, waitForGuardPolicy } from '../utils/autoDeviceBinding'
 
 const router = useRouter()
 const code = ref('')
@@ -31,17 +31,8 @@ const checkingGuard = ref(false)
 
 async function confirmGuard(enteredCode, { ticket, items }) {
   checkingGuard.value = true
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 12000)
-  try {
-    const results = await Promise.allSettled(items.map(item => sendLocalProof(item, { signal: controller.signal })))
-    const candidates = results.filter(result => result.status === 'fulfilled').map(result => result.value)
-    candidates.sort((a, b) => Number(b.confirmed) - Number(a.confirmed))
-    if (!candidates.length) throw new Error('Не удалось проверить устройство в сети кабинета.')
-    return await api.joinTest(enteredCode, { guard_ticket: ticket, proof_ids: candidates.map(candidate => candidate.id) })
-  } finally {
-    clearTimeout(timeout)
-  }
+  const proof = await proveInClassroom({ ticket, items })
+  return waitForGuardPolicy(() => api.joinTest(enteredCode, proof))
 }
 
 async function join() {

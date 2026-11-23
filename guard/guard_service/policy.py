@@ -2,7 +2,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 
-from .models import (db, Device, DeviceOverride, NetworkSession, PolicySnapshot,
+from .models import (db, Device, DeviceOverride, ExamRestriction, NetworkSession, PolicySnapshot,
                      Restriction, Room, Segment, StudentRule, User)
 
 
@@ -46,12 +46,23 @@ def active_session(device, router):
 
 def choices_for(device, router):
     choices = []
+    net_session = active_session(device, router)
+    from .security import now
+    until = db.session.scalar(db.select(db.func.max(ExamRestriction.expires_at)).where(
+        ExamRestriction.device_id == device.id, ExamRestriction.expires_at > now()))
+    if until:
+        if net_session:
+            user = db.session.get(User, net_session.user_id)
+            choices.append({"profile": "platform_only", "when": "always", "requires_session": True,
+                            "expires_at": stamp(min(until, net_session.expires_at, user.role_expires_at)),
+                            "reason": "Строгий режим GeekExam"})
+        choices.append({"profile": "bootstrap", "when": "always", "requires_session": False,
+                        "expires_at": stamp(until), "exam_until": stamp(until), "reason": "Строгий режим GeekExam"})
     override = db.session.get(DeviceOverride, device.id)
     if override:
         choices.append({"profile": "full", "when": "always", "expires_at": stamp(override.expires_at),
                         "requires_session": False,
                         "reason": "Исключение устройства: " + override.reason})
-    net_session = active_session(device, router)
     if net_session:
         user = db.session.get(User, net_session.user_id)
         valid_until = min(net_session.expires_at, user.role_expires_at)

@@ -1,5 +1,5 @@
 <template>
-  <div v-if="store.attempt" class="ge-fade-in">
+  <div v-if="store.attempt && !networkLock" class="ge-fade-in">
     <div class="ge-attempt-toolbar">
     <div class="ge-page-header">
       <h4>{{ store.attempt.test_title }}</h4>
@@ -17,6 +17,7 @@
       <span v-if="presenceState.code"> · Код подключения: <strong>{{ presenceState.code }}</strong></span>
       <span v-if="presenceState.state === 'offline' && presenceState.lastAck"> · Последнее подтверждение: {{ new Date(presenceState.lastAck).toLocaleTimeString('ru') }}</span>
     </div>
+    <p v-if="store.attempt.strict_mode && !store.attempt.finished_at" class="small text-muted mb-2">Строгий режим · Работайте с этого устройства в сети кабинета. До сдачи доступны только разрешённые ресурсы.</p>
     <div v-if="!store.attempt.finished_at && !['idle','disabled'].includes(deviceProofState)" class="small text-muted mb-2" role="status">
       {{ deviceProofState === 'bound' ? 'Устройство привязано к попытке' : deviceProofState === 'checking' ? 'Определяем устройство в сети кабинета…' : deviceProofState === 'different_device' ? 'Эта попытка уже открыта на другом устройстве. Сообщите преподавателю.' : 'Сетевое подтверждение устройства пока не получено.' }}
       <button v-if="deviceProofState === 'unavailable'" class="btn btn-link btn-sm p-0 ms-1" @click="deviceBinder?.retry()">Повторить определение</button>
@@ -88,6 +89,11 @@
       </div>
     </div>
   </div>
+  <div v-else-if="networkLock" class="alert alert-warning" role="alert">
+    {{ networkLock }}
+    <button class="btn btn-sm btn-outline-secondary" @click="live?.refresh()">Проверить подключение</button>
+    <RouterLink to="/join" target="_blank" rel="noopener" class="btn btn-sm btn-link">Войти по коду в другой вкладке</RouterLink>
+  </div>
   <div v-else-if="loadError" class="alert alert-danger" role="alert">
     {{ loadError }}
     <RouterLink v-if="guardAccessRequired" to="/join" class="btn btn-sm btn-outline-danger">Ко входу в тест</RouterLink>
@@ -97,7 +103,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, provide, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { io } from 'socket.io-client'
 import { useAttemptStore } from '../stores/attempt'
@@ -110,7 +116,7 @@ import { createLiveRefresh } from '../utils/liveRefresh'
 import { validateAnswerSize } from '../utils/answerLimits'
 import { createAttemptTimer } from '../utils/attemptTimer'
 import { createAttemptPresence } from '../utils/attemptPresence'
-import { createAutoDeviceBinding } from '../utils/autoDeviceBinding'
+import { createAutoDeviceBinding, proveInClassroom } from '../utils/autoDeviceBinding'
 import IntermediateCheckButton from '../components/IntermediateCheckButton.vue'
 import SubmissionAnswer from '../components/SubmissionAnswer.vue'
 import ExecutionResult from '../components/ExecutionResult.vue'
@@ -131,6 +137,7 @@ const router = useRouter()
 const store = useAttemptStore()
 const presenceState = ref({ state: 'connecting', code: '', lastAck: null })
 let presence
+provide('strictAttempt', computed(() => Boolean(store.attempt?.strict_mode && !store.attempt.finished_at)))
 const deviceProofState = ref('idle')
 let deviceBinder
 const activeTab = ref(0)
@@ -142,6 +149,13 @@ let timerInterval = null, live = null, disposed = false
 const saveState = ref('idle')
 const actionError = ref('')
 const loadError = ref('')
+const networkLock = ref('')
+
+function lockStrictAttempt(error) {
+  if (store.attempt?.strict_mode && !store.attempt.finished_at) {
+    networkLock.value = error?.response?.data?.error || 'Подключитесь с исходного устройства к сети кабинета, чтобы продолжить.'
+  }
+}
 const guardAccessRequired = ref(false)
 const saveClosed = ref(false)
 const recoveredDrafts = ref({})
@@ -159,6 +173,7 @@ const saver = createAnswerSaver(async (id, value) => {
     await api.saveAnswer(id, value)
     draftStored(drafts.acknowledge(id, value))
   } catch (e) {
+    if (e?.response?.data?.error_code === 'guard_authorization_required') lockStrictAttempt(e)
     if (e?.response?.data?.error_code === 'attempt_finished') { saveClosed.value = true; stopTimer() }
     throw e
   }
@@ -365,6 +380,7 @@ function updateTimeLeft() {
 }
 
 function mergeSnapshot(data) {
+  networkLock.value = ''
   // Do not replace typed values with an HTTP response that started before a
   // local edit/save. Only adopt check results for the exact displayed answer.
   Object.assign(store.attempt, data)
@@ -425,7 +441,7 @@ async function loadAttempt() {
   deviceBinder?.stop()
   let presenceStorage
   try { presenceStorage = window.sessionStorage } catch { /* Private mode can block storage. */ }
-  deviceBinder = store.attempt.guard_required ? createAutoDeviceBinding({
+  deviceBinder = store.attempt.guard_required && !store.attempt.strict_mode ? createAutoDeviceBinding({
     start: async data => (await api.startDeviceProof(route.params.id,data)).data,
     finish: async data => (await api.finishDeviceProof(route.params.id,data)).data,
     onChange: value => { deviceProofState.value = value.state },
@@ -441,8 +457,12 @@ async function loadAttempt() {
   presence.start()
   live = createLiveRefresh({
     socket: io({ path: '/socket.io', transports:['websocket'], autoConnect: false }),
+    proveSocket: proveInClassroom,
     room: `attempt_${route.params.id}`,
-    fetchSnapshot: async () => (await api.getAttempt(route.params.id)).data,
+    fetchSnapshot: async () => {
+      try { return (await api.getAttempt(route.params.id)).data }
+      catch (error) { lockStrictAttempt(error); throw error }
+    },
     applySnapshot: mergeSnapshot,
     applyAnswerUpdate: payload => {
       const answer = store.answers[payload?.question_id]
@@ -450,7 +470,7 @@ async function loadAttempt() {
         store.applyWsUpdate(payload)
       }
     },
-    shouldPoll: () => false, pollOnError: false,
+    shouldPoll: () => store.attempt?.strict_mode && !store.attempt.finished_at, interval: 15000, pollOnError: false,
   })
   live.start()
 }
@@ -460,6 +480,7 @@ onMounted(() => {
   loadAttempt()
   window.addEventListener('beforeunload', beforeUnload)
   window.addEventListener('online', onOnline)
+  window.addEventListener('offline', lockStrictAttempt)
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
@@ -471,6 +492,7 @@ onUnmounted(() => {
   saver.dispose()
   window.removeEventListener('beforeunload', beforeUnload)
   window.removeEventListener('online', onOnline)
+  window.removeEventListener('offline', lockStrictAttempt)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   live?.stop()
 })

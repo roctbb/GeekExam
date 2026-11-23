@@ -7,10 +7,10 @@
         <details open class="mb-3"><summary>Отправленная версия решения</summary>
           <pre v-if="run.answer?.text" class="ge-code mt-2">{{ run.answer.text }}</pre>
           <p v-if="run.repository?.commit" class="small">Коммит {{ run.repository.commit }}</p>
-          <a v-if="run.repository?.archive?.download_url" :href="safeUrl(run.repository.archive.download_url)" target="_blank" rel="noopener">Скачать репозиторий</a>
+          <AttemptDownload v-if="run.repository?.archive?.download_url" :url="run.repository.archive.download_url">Скачать репозиторий</AttemptDownload>
           <details v-for="file in run.files || []" :key="file.path" class="mt-2"><summary>{{ file.path }}</summary>
             <pre v-if="file.artifact.type==='inline'" class="ge-code mt-2">{{ file.artifact.text }}</pre>
-            <a v-else :href="safeUrl(file.artifact.download_url)" target="_blank" rel="noopener">Скачать оригинал · {{ file.bytes }} байт</a>
+            <AttemptDownload v-else :url="file.artifact.download_url" :filename="file.path">Скачать оригинал · {{ file.bytes }} байт</AttemptDownload>
           </details>
         </details>
         <pre v-if="run.comment" class="ge-code">{{ run.comment }}</pre>
@@ -21,7 +21,7 @@
           <summary>Тест {{ test.number }} · {{ test.ok ? 'Пройден' : verdicts[test.error_type] || 'Неверный ответ' }}<span v-if="!test.input" class="text-muted"> · скрытый</span></summary>
           <template v-for="(label,key) in fields" :key="key"><div v-if="test[key]" class="mt-2"><strong class="small">{{ label }}</strong>
             <pre v-if="test[key].type==='inline'" class="ge-code">{{ test[key].text || '(пусто)' }}</pre>
-            <a v-else :href="safeUrl(test[key].download_url)" target="_blank" rel="noopener">Скачать · {{ test[key].bytes }} байт</a>
+            <AttemptDownload v-else :url="test[key].download_url">Скачать · {{ test[key].bytes }} байт</AttemptDownload>
           </div></template>
         </details>
       </div>
@@ -35,6 +35,7 @@
 <script setup>
 import {computed,onBeforeUnmount,ref,watch} from 'vue'
 import api from '../api'
+import AttemptDownload from './AttemptDownload.vue'
 import {subscribe} from '../utils/executionSocket'
 const props=defineProps({answerId:Number,executionId:String,showSource:{type:Boolean,default:true},checkState:String})
 const emit=defineEmits(['updated'])
@@ -45,7 +46,6 @@ const fields={input:'Ввод',expected:'Ожидается',got:'Получен
 const phaseLabel=computed(()=>phases[progress.value?.phase || run.value?.state] || 'Проверяется')
 let stop=()=>{},generation=0,disposed=false
 const completed=new Set()
-function safeUrl(url){try{const u=new URL(url,location.origin);return u.origin===location.origin?u.href:'#'}catch{return '#'}}
 async function load(){
   if(!props.answerId || selected.value)return
   const ticket=++generation

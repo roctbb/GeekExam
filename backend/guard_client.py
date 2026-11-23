@@ -14,7 +14,7 @@ def configured(): return bool(config.GUARD_URL and config.GUARD_SERVICE_SECRET)
 
 
 def call(path,actor_id,**payload):
-    if path not in {'rooms','snapshot','proofs/start','proofs/consume'}:raise ValueError('Unsupported Guard operation')
+    if path not in {'rooms','snapshot','proofs/start','proofs/consume','restrictions/sync'}:raise ValueError('Unsupported Guard operation')
     if not configured():raise GuardUnavailable('not_configured')
     parsed=urlsplit(config.GUARD_URL)
     local=parsed.hostname in {'127.0.0.1','localhost','::1'}
@@ -24,9 +24,15 @@ def call(path,actor_id,**payload):
     token=jwt.encode({'sub':'geekexam','aud':'guard:exams','iat':now,'exp':now+30},config.GUARD_SERVICE_SECRET,algorithm='HS256')
     try:
         response=requests.post(config.GUARD_URL.rstrip('/')+'/api/v1/internal/exams/network/'+path,
-            json={'actor_id':actor_id,**payload},headers={'Authorization':'Bearer '+token},timeout=(3,5),allow_redirects=False)
+            json=({'actor_id':actor_id,**payload} if actor_id is not None else payload),headers={'Authorization':'Bearer '+token},timeout=(3,5),allow_redirects=False)
         if len(response.content)>2*1024*1024:raise GuardUnavailable('invalid_guard_response')
         if response.status_code == 409 and path == 'proofs/consume':
+            problem = response.json()
+            if not isinstance(problem, dict):
+                raise GuardUnavailable('invalid_guard_response')
+            reason = problem.get('error')
+            if reason in {'restriction_pending', 'restriction_busy', 'different_device', 'enforcement_unavailable'}:
+                raise GuardUnavailable(reason)
             raise GuardUnavailable('proof_not_ready')
         if response.status_code == 409 and path == 'proofs/start':
             problem = response.json()
@@ -37,3 +43,16 @@ def call(path,actor_id,**payload):
         if not isinstance(data,dict):raise ValueError()
         return data
     except (requests.RequestException,ValueError):raise GuardUnavailable('guard_unavailable') from None
+
+
+def sync_restrictions(*, renew=(), release=()):
+    from flask import current_app
+    for field, ids in (('release', release), ('renew', renew)):
+        ids = list(filter(None, ids))
+        for start in range(0, len(ids), 200):
+            payload = {'renew': [], 'release': []}
+            payload[field] = ids[start:start+200]
+            try:
+                call('restrictions/sync', None, **payload)
+            except GuardUnavailable as error:
+                current_app.logger.warning('Guard restriction %s failed: %s', field, error.reason)

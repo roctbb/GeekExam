@@ -43,7 +43,7 @@ def attempt_for_owner(attempt_id):
         abort(403)
     if attempt.finished_at:
         abort(410)
-    if not attempt_access_allowed(attempt):
+    if not attempt_access_allowed(attempt, presence_only=True):
         abort(admission_error())
     return attempt
 
@@ -152,10 +152,12 @@ def settings(test_id):
 @presence_bp.put('/tests/<int:test_id>/presence')
 @teacher_required
 def configure(test_id):
-    data = body({'version', 'enabled', 'room_id', 'require_guard'})
+    data = body({'version', 'enabled', 'room_id', 'require_guard', 'strict_mode'})
     if type(data.get('version')) is not int or type(data.get('enabled')) is not bool:
         abort(422)
     if 'require_guard' in data and type(data['require_guard']) is not bool:
+        abort(422)
+    if 'strict_mode' in data and type(data['strict_mode']) is not bool:
         abort(422)
     room_id = data.get('room_id')
     if room_id is not None and (not isinstance(room_id, str) or not 1 <= len(room_id) <= 36):
@@ -165,6 +167,9 @@ def configure(test_id):
     if data['version'] != (config.version if config else 0):
         return jsonify(error='Настройки уже изменены. Обновите страницу.'), 409
     require_guard = data.get('require_guard', requires_guard(config))
+    strict_mode = data.get('strict_mode', bool(config and config.strict_mode))
+    if strict_mode:
+        require_guard = True
     if require_guard and not room_id:
         return jsonify(error='Выберите кабинет для проверки авторизации в Guard.'), 422
     room_name = None
@@ -181,6 +186,10 @@ def configure(test_id):
     if data['version'] != (config.version if config else 0):
         return jsonify(error='Настройки уже изменены. Обновите страницу.'), 409
     config = config or service.ensure_config(test)
+    if (strict_mode != bool(config.strict_mode) or (strict_mode and config.guard_room_id != room_id)):
+        if Attempt.query.filter_by(test_id=test_id, finished_at=None).first():
+            return jsonify(error='Изменить строгий режим или его кабинет можно после завершения открытых попыток.'), 409
+    config.strict_mode = strict_mode
     if config.guard_room_id != room_id or (config.require_guard and not require_guard):
         attempts = db.session.execute(db.select(Attempt).where(Attempt.test_id == test_id).order_by(Attempt.id).with_for_update()).scalars()
         for attempt in attempts:
@@ -226,6 +235,8 @@ def bind(attempt_id):
     config = db.session.get(PresenceConfig, attempt.test_id)
     if attempt.finished_at or not requires_guard(config) or not config.enabled or not config.guard_room_id:
         abort(409)
+    if config.strict_mode:
+        return jsonify(error='В строгом режиме устройство подтверждает сам ученик через сеть кабинета.'), 409
     version = config.version
     try:
         candidates = guard_client.call('rooms', current_user_id(), room_id=config.guard_room_id, user_id=attempt.user_id)
