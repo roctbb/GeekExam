@@ -14,7 +14,8 @@
   </nav>
   <div class="container ge-fade-in">
     <div v-if="logoutError" class="alert alert-danger" role="alert">{{ logoutError }}</div>
-    <RouterView :key="$route.path" />
+    <RouterView v-if="auth.user" :key="$route.path" />
+    <p v-else-if="signedOut" role="status">Вы вышли из GeekExam.</p>
   </div>
 </template>
 
@@ -31,7 +32,7 @@ const router = useRouter()
 const { isDark, toggleTheme } = useTheme()
 const stopTheme = initializeTheme()
 const navbar = ref(null)
-const loggingOut = ref(false), logoutError = ref('')
+const loggingOut = ref(false), logoutError = ref(''), signedOut = ref(false)
 let navbarObserver
 
 async function logout() {
@@ -44,13 +45,13 @@ async function logout() {
     if (isNavigationFailure(failure) && router.currentRoute.value.path !== '/join') return
     await api.logout()
     auth.user = null
+    signedOut.value = true
   } catch {
     logoutError.value = 'Не удалось выйти. Проверьте соединение и повторите.'
   } finally { loggingOut.value = false }
 }
 
 onMounted(() => {
-  auth.fetchMe()
   navbarObserver = new ResizeObserver(() => {
     document.documentElement.style.setProperty('--ge-navbar-height', `${navbar.value.offsetHeight}px`)
   })

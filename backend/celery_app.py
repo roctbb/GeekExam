@@ -1,3 +1,5 @@
+import os
+
 from celery import Celery
 from config import CELERY_BROKER
 
@@ -13,7 +15,7 @@ celery.conf.update(
     result_serializer='json',
     accept_content=['json'],
     timezone='Europe/Moscow',
-    task_default_queue='auditor_queue',
+    task_default_queue=os.getenv('CELERY_QUEUE', 'geekexam_auditor'),
     worker_prefetch_multiplier=1,
     task_routes={'celery_tasks.presence.notify': {'queue': 'notification_queue'}, 'celery_tasks.presence.*': {'queue': 'presence_queue'}},
     beat_schedule={

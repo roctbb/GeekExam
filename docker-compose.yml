@@ -21,7 +21,7 @@ services:
 
   celery_worker:
     build: ./backend
-    command: celery -A celery_app worker --loglevel=info -Q auditor_queue
+    command: celery -A celery_app worker --loglevel=info
     depends_on:
       backend:
         condition: service_healthy

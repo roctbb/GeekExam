@@ -3,7 +3,7 @@ import { useAuthStore } from './stores/auth'
 
 const routes = [
   { path: '/', redirect: '/join' },
-  { path: '/join', component: () => import('./views/JoinTest.vue') },
+  { path: '/join', component: () => import('./views/JoinTest.vue'), meta: { auth: true } },
   { path: '/attempt/:id', component: () => import('./views/TakeTest.vue'), meta: { auth: true } },
   { path: '/my-results', component: () => import('./views/MyResults.vue'), meta: { auth: true } },
   { path: '/my-results/:id', component: () => import('./views/ResultDetail.vue'), meta: { auth: true } },
@@ -24,7 +24,7 @@ router.beforeEach(async (to) => {
   const auth = useAuthStore()
   if (!auth.user) await auth.fetchMe()
   if (!auth.user) {
-    window.location.href = '/auth/login?next=' + encodeURIComponent(window.location.href)
+    window.location.replace('/auth/login?next=' + encodeURIComponent(to.fullPath))
     return false
   }
   if (to.meta.role && !['teacher', 'admin'].includes(auth.user.role)) {

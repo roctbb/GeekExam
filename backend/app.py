@@ -6,6 +6,7 @@ from routes.auth import auth_bp
 from routes.tests import tests_bp
 from routes.attempts import attempts_bp
 from routes.answers import answers_bp
+from routes.course_planner import planner_bp
 from routes.executor import executor_bp
 from routes.presence import presence_bp
 import routes.presence_auto  # Register automatic binding before blueprint setup.
@@ -17,6 +18,8 @@ app.register_blueprint(attempts_bp)
 app.register_blueprint(answers_bp)
 app.register_blueprint(executor_bp)
 app.register_blueprint(presence_bp)
+app.register_blueprint(planner_bp)
+app.register_blueprint(planner_bp, url_prefix='/api/integrations/course-planner/v1', name='course_planner_api')
 
 
 register_socket_handlers(socketio)
