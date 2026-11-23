@@ -1,4 +1,8 @@
 from datetime import timedelta
+import time
+from urllib.parse import parse_qs, urlsplit
+
+import jwt
 import pytest
 
 from guard_service.models import db, Device, DeviceOverride, LocalProofEndpoint, NetworkLogin, NetworkSession, Room, Router, User
@@ -96,14 +100,42 @@ def test_no_csrf_role_spoof_or_silent_account_switch(app,login,enroll):
     assert complete(agent,headers,proof['token']).status_code==409
 
 
-def test_portal_csp_allows_only_its_lan_endpoint_and_sso_returns_there(app,login,enroll):
+def test_portal_csp_allows_its_lan_endpoint(app,login,enroll):
     prepare(app,enroll)
     client=login(4)
     response=client.get('/connect/router-a')
     assert "connect-src 'self' https://lan.example.test:18766;" in response.headers['Content-Security-Policy']
-    response=client.get('/auth/login?network=router-a&redirect=https://attacker.test')
-    assert response.status_code==302
-    with client.session_transaction() as state:assert state['login_next']=='/connect/router-a'
+
+
+@pytest.mark.parametrize('portal_returns_first', [True, False])
+def test_sso_keeps_portal_destination_when_another_tab_also_signs_in(app, enroll, portal_returns_first):
+    prepare(app, enroll)
+    client = app.test_client()
+    attempts = []
+    for start, destination in (('/auth/login?network=router-a&redirect=https://attacker.test', '/connect/router-a'),
+                               ('/auth/login', '/')):
+        response = client.get(start)
+        callback = urlsplit(parse_qs(urlsplit(response.location).query)['redirect_url'][0])
+        attempts.append((callback, destination))
+    if not portal_returns_first:
+        attempts.reverse()
+    for callback, destination in attempts:
+        claims = {'id': 4, 'name': 'Ученик', 'role': 'student', 'iat': int(time.time()),
+                  'iss': 'codingprojects', 'purpose': 'service-login', 'service_origin': app.config['PUBLIC_URL'],
+                  'jti': destination}
+        token = jwt.encode(claims, app.config['CP_JWT_SECRET'], algorithm='HS256')
+        response = client.get(f'{callback.path}?{callback.query}&token={token}')
+        assert response.status_code == 302
+        assert response.location == destination
+
+
+def test_logout_cancels_pending_sso_attempts(login):
+    client = login(4)
+    start = client.get('/auth/login')
+    callback = urlsplit(parse_qs(urlsplit(start.location).query)['redirect_url'][0])
+    assert client.post('/auth/logout', headers={'X-CSRF-Token': 'test-csrf'}).status_code == 200
+    response = client.get(f'{callback.path}?{callback.query}')
+    assert response.json == {'error': 'invalid_login_state'}
 
 
 def test_logout_revokes_this_browser_network_session(app,login,enroll):
