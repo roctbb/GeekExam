@@ -17,7 +17,7 @@
       <span v-if="presenceState.code"> · Код подключения: <strong>{{ presenceState.code }}</strong></span>
       <span v-if="presenceState.state === 'offline' && presenceState.lastAck"> · Последнее подтверждение: {{ new Date(presenceState.lastAck).toLocaleTimeString('ru') }}</span>
     </div>
-    <p v-if="store.attempt.strict_mode && !store.attempt.finished_at" class="small text-muted mb-2">Строгий режим · Работайте с этого устройства в сети кабинета. До сдачи доступны только разрешённые ресурсы.</p>
+    <p v-if="store.attempt.strict_mode && !store.attempt.finished_at" class="small text-muted mb-2">Строгий режим · Работайте с этого устройства в сети кабинета. Материалы курсов CodingProjects откроются после сдачи.</p>
     <div v-if="!store.attempt.finished_at && !['idle','disabled'].includes(deviceProofState)" class="small text-muted mb-2" role="status">
       {{ deviceProofState === 'bound' ? 'Устройство привязано к попытке' : deviceProofState === 'checking' ? 'Определяем устройство в сети кабинета…' : deviceProofState === 'different_device' ? 'Эта попытка уже открыта на другом устройстве. Сообщите преподавателю.' : 'Сетевое подтверждение устройства пока не получено.' }}
       <button v-if="deviceProofState === 'unavailable'" class="btn btn-link btn-sm p-0 ms-1" @click="deviceBinder?.retry()">Повторить определение</button>

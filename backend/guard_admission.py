@@ -5,6 +5,7 @@ from uuid import uuid4
 from flask import abort, current_app, g, jsonify, request, session
 from itsdangerous import BadData, URLSafeTimedSerializer
 
+import course_access
 import guard_client
 import presence_service as presence
 from models import db
@@ -199,6 +200,16 @@ def record_binding(attempt, admission, candidate, proof_id, *, client_code=None)
     if admission.strict:
         if state.guard_device_id and (state.guard_device_id, state.guard_router_id) != (candidate['device_id'], candidate['router_id']):
             abort(_guard_error(guard_client.GuardUnavailable('different_device')))
+        try:
+            course_access.confirm(candidate['restriction_id'], admission.user_id)
+        except course_access.CourseAccessUnavailable as error:
+            if not admission.restriction_id:
+                # The LAN proof was consumed, but this new attempt will roll back.
+                from attempt_lifecycle import release_restrictions
+                db.session.rollback()
+                release_restrictions([candidate['restriction_id']])
+            current_app.logger.warning('Course material restriction failed: %s', error)
+            abort(admission_error('CodingProjects не подтвердил ограничение доступа к материалам. Попробуйте войти ещё раз.', 503))
         state.restriction_id = candidate['restriction_id']
     confirmed_at = presence.now()
     if state.guard_session_id == candidate['session_id']:

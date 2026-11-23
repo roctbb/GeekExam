@@ -30,6 +30,7 @@ from answer_limits import SHORT_FIELD_LIMIT, TEXT_LIMIT, CODE_LIMIT, REQUEST_LIM
 from presence_models import AttemptPresence, PresenceConfig
 from time_utils import utc_iso
 from guard_client import GuardUnavailable
+from course_access import CourseAccessUnavailable
 
 TEST_DATABASE_URL = os.getenv('GEEKEXAM_TEST_DATABASE_URL', 'sqlite://')
 
@@ -202,10 +203,19 @@ class PlatformRegressionTests(unittest.TestCase):
             self.assertEqual(student.post('/api/join', json=join).status_code, 409)
         with self.app.app_context():
             self.assertIsNone(Attempt.query.filter_by(user_id=3).first())
+        course_sync = self.patch(patch('course_access.sync', return_value={'confirmed': ['lease'], 'stale': []}))
+        with patch('guard_client.call', return_value=candidate), patch('course_access.confirm', side_effect=CourseAccessUnavailable):
+            self.assertEqual(student.post('/api/join', json=join).status_code, 503)
+        with self.app.app_context():
+            self.assertIsNone(Attempt.query.filter_by(user_id=3).first())
+        course_sync.assert_called_once_with(release=['lease'])
+        course_sync.reset_mock()
+        join = join_ticket(student)
         with patch('guard_client.call', return_value=candidate):
             joined = student.post('/api/join', json=join)
             self.assertEqual(joined.status_code, 201)
             attempt_id = joined.json['attempt_id']
+            course_sync.assert_called_once_with(active=[{'id': 'lease', 'user_id': 3}])
         url = f'/api/attempts/{attempt_id}'
         socket = self.socketio.test_client(self.app, flask_test_client=student)
         room = {'room': f'attempt_{attempt_id}'}
@@ -247,6 +257,7 @@ class PlatformRegressionTests(unittest.TestCase):
             self.assertEqual(student.post(url+'/finish', headers=headers).status_code, 200)
             self.assertEqual(call.call_args.args[0], 'restrictions/sync')
             self.assertEqual(call.call_args.kwargs, {'renew': [], 'release': ['lease']})
+        course_sync.assert_called_with(release=['lease'])
         self.assertEqual(second.get(f'/api/my-attempts/{attempt_id}/results').status_code, 200)
 
     def test_strict_restriction_renews_without_browser_until_teacher_stops_test(self):
@@ -257,15 +268,21 @@ class PlatformRegressionTests(unittest.TestCase):
             db.session.add(AttemptPresence(attempt_id=1, guard_device_id='device', guard_router_id='router',
                                            guard_session_id='session', restriction_id='lease'))
             db.session.commit()
+        self.patch(patch('config.GEEKEXAM_COURSE_ACCESS_SECRET', 'x'*32))
+        sync = self.patch(patch('course_access.sync', return_value={'confirmed': [], 'stale': ['orphan', 'lease']}))
         with patch('guard_client.call', return_value={'ok': True}) as call:
             renew_restrictions.run()
+            sync.assert_any_call(active=[{'id': 'lease', 'user_id': 2}])
+            sync.assert_called_with(release_stale=['orphan'])
             call.assert_called_once_with('restrictions/sync', None, renew=['lease'], release=[])
             call.reset_mock()
             self.assertEqual(self.login(1, 'teacher').post('/api/tests/1/deactivate').status_code, 200)
             call.assert_called_once_with('restrictions/sync', None, renew=[], release=['lease'])
+            sync.assert_called_with(release=['lease'])
             call.reset_mock()
             renew_restrictions.run()
             call.assert_not_called()
+            sync.assert_called_with(release_stale=['orphan', 'lease'])
 
     def test_guard_admission_rechecks_test_after_network_verification(self):
         with self.app.app_context():
@@ -471,8 +488,31 @@ class PlatformRegressionTests(unittest.TestCase):
         self.assertEqual(self.state().finished_at, started + timedelta(minutes=1))
         self.assertEqual(self.client.post('/api/attempts/1/finish').status_code, 422)
         self.change(attempt={'finished_at': None})
-        finish_expired_attempts.run()
+        with self.app.app_context():
+            db.session.add(AttemptPresence(attempt_id=1, restriction_id='expired'))
+            db.session.commit()
+        with patch('course_access.sync') as sync, patch('guard_client.call'):
+            finish_expired_attempts.run()
+            sync.assert_called_once_with(release=['expired'])
         self.assertEqual(self.state().finished_at, started + timedelta(minutes=1))
+
+    def test_deleting_an_attempt_or_its_test_releases_the_corresponding_course_holds(self):
+        with self.app.app_context():
+            if db.engine.dialect.name == 'sqlite':
+                db.session.connection().exec_driver_sql('PRAGMA foreign_keys=ON')
+            second = Attempt(test_id=1, variant_id=1, user_id=3, max_points=10)
+            db.session.add(second)
+            db.session.flush()
+            db.session.add_all([AttemptPresence(attempt_id=1, restriction_id='first'),
+                                AttemptPresence(attempt_id=second.id, restriction_id='second')])
+            db.session.commit()
+        teacher = self.login(1, 'teacher')
+        with patch('course_access.sync') as sync, patch('guard_client.call'):
+            self.assertEqual(teacher.delete('/api/attempts/1').status_code, 204)
+            sync.assert_called_once_with(release=['first'])
+            sync.reset_mock()
+            self.assertEqual(teacher.delete('/api/tests/1').status_code, 204)
+            sync.assert_called_once_with(release=['second'])
 
     def test_single_recheck_invalidates_then_recalculates_total(self):
         self.change(question={'check_type': 'ai'}, attempt={'finished_at': datetime.utcnow(), 'is_checked': True,

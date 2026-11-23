@@ -11,6 +11,13 @@ def restriction_ids(attempt_ids):
         AttemptPresence.attempt_id.in_(attempt_ids), AttemptPresence.restriction_id.is_not(None))).all()
 
 
+def release_restrictions(handles):
+    import course_access
+    from guard_client import sync_restrictions
+    sync_restrictions(release=handles)
+    course_access.release(handles)
+
+
 def attempt_deadline(attempt):
     if attempt.test.time_limit is not None and attempt.started_at is not None:
         return attempt.started_at + timedelta(minutes=attempt.test.time_limit)
@@ -65,8 +72,7 @@ def finish_locked_attempt(attempt, now=None):
     attempt_id, finished_at = attempt.id, attempt.finished_at
     handles = restriction_ids([attempt_id])
     db.session.commit()
-    from guard_client import sync_restrictions
-    sync_restrictions(release=handles)
+    release_restrictions(handles)
     publish_attempt_finished(attempt_id, finished_at)
     return True
 

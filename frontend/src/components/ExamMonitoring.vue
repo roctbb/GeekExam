@@ -25,7 +25,7 @@
         <div class="form-check mb-2">
           <input id="monitor-strict" v-model="strictMode" type="checkbox" class="form-check-input" :disabled="saving" @change="changeStrictMode">
           <label class="form-check-label" for="monitor-strict">Строгий режим</label>
-          <p class="form-text mb-0">Попытка закрепляется за одним устройством в сети кабинета. До сдачи на нём доступны только разрешённые ресурсы.</p>
+          <p class="form-text mb-0">Попытка закрепляется за одним устройством в сети кабинета. До сдачи на нём доступны только разрешённые ресурсы. Материалы курсов CodingProjects закрываются для аккаунта ученика на всех устройствах.</p>
         </div>
         <div class="form-check mb-2">
           <input id="monitor-require-guard" v-model="requireGuard" type="checkbox" class="form-check-input" :disabled="saving || strictMode" @change="changeGuardRequirement">

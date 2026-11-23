@@ -10,8 +10,7 @@ from math import isclose
 from auth import api_login_required, teacher_required, current_user_id, current_role
 from models import db, Test, Attempt, Answer, Variant
 from checkers.check_types.exact import normalize_text
-from attempt_lifecycle import finish_locked_attempt, restriction_ids
-from guard_client import sync_restrictions
+from attempt_lifecycle import release_restrictions, finish_locked_attempt, restriction_ids
 from presence_models import PresenceConfig
 import guard_admission as guard
 
@@ -271,6 +270,8 @@ def join_test():
     try:
         if admission:
             guard.record_binding(attempt, admission, candidate, proof_id)
+            if admission.strict:
+                attempt.started_at = datetime.utcnow()
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
@@ -290,7 +291,7 @@ def delete_attempt(attempt_id):
     handles = restriction_ids([attempt.id])
     db.session.delete(attempt)
     db.session.commit()
-    sync_restrictions(release=handles)
+    release_restrictions(handles)
     from socket_events import publish_attempt_change
     publish_attempt_change(attempt)
     return '', 204

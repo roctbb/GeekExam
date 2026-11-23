@@ -7,8 +7,7 @@ from sqlalchemy.orm import joinedload
 from models import db, Test, TestGroup, Variant, Question, Attempt
 from auth import teacher_required, current_user_id
 from validation import validate_test_payload
-from guard_client import sync_restrictions
-from attempt_lifecycle import restriction_ids, mark_locked_attempt_finished, publish_attempt_finished
+from attempt_lifecycle import release_restrictions, restriction_ids, mark_locked_attempt_finished, publish_attempt_finished
 from question_results import common_wrong_answers, question_results, question_review_details
 
 tests_bp = Blueprint('tests', __name__)
@@ -385,7 +384,7 @@ def delete_test(test_id):
     db.session.flush()
     db.session.delete(test)
     db.session.commit()
-    sync_restrictions(release=handles)
+    release_restrictions(handles)
     return '', 204
 
 
@@ -419,7 +418,7 @@ def deactivate_test(test_id):
             finished.append((attempt.id, attempt.finished_at))
     handles = restriction_ids([attempt_id for attempt_id, _ in finished])
     db.session.commit()
-    sync_restrictions(release=handles)
+    release_restrictions(handles)
     for attempt_id, finished_at in finished:
         publish_attempt_finished(attempt_id, finished_at)
     return jsonify({'is_active': False, 'finished_attempts': len(finished)})
