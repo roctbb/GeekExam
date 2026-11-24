@@ -84,7 +84,7 @@ def rooms():
             device = db.session.get(Device,binding.device_id)
             router = db.session.get(Router,device.router_id)
             identity = db.session.get(User,binding.user_id)
-            if not is_fresh(router) or not device.associated or not device.ip or identity.role_expires_at <= now() or active_session(device,router) != binding:
+            if not is_fresh(router, device) or not device.associated or not device.ip or identity.role_expires_at <= now() or active_session(device,router) != binding:
                 continue
             candidates.append({"session_id":binding.id,"user_id":binding.user_id,"device_id":device.id,
                 "router_id":router.id,"device_name":device.name,"router_name":router.name,"ip":device.ip,
@@ -128,6 +128,8 @@ def snapshot():
             elif binding.epoch != device.epoch: item["reason"]="connection_changed"
             elif not is_fresh(router):
                 status=health(router);item.update(state="unknown",reason=status["reason"],since=status["unavailable_since"])
+            elif device.observation_uncertain and not binding.revoked_at:
+                item.update(state="unknown", reason="device_identity_unavailable")
             elif binding.revoked_at or not device.associated:
                 proof=next((event for event in reversed(events) if event.target_id==session_id and event.event=="network.device_disconnected"),None)
                 if proof and not device.associated:

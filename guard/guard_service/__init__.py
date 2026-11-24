@@ -123,6 +123,14 @@ def create_app(settings=None):
         db.create_all()
         print("Guard schema initialized")
 
+    @app.cli.command("upgrade-device-observation")
+    def upgrade_device_observation():
+        with db.engine.begin() as connection:
+            columns = inspect(connection).get_columns("device")
+            if not any(column["name"] == "observation_uncertain" for column in columns):
+                connection.execute(db.text("ALTER TABLE device ADD COLUMN observation_uncertain BOOLEAN NOT NULL DEFAULT FALSE"))
+        print("Device observation schema ready")
+
     @app.cli.command('upgrade-browser-proof-schema')
     def upgrade_browser_proof_schema():
         """Add only the two proof tables, preserving every existing Guard table."""

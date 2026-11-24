@@ -108,8 +108,9 @@ def resources(value):
     return result
 
 
-def is_fresh(router):
-    return bool(router.last_seen and router.observation_at and not router.source_error
+def is_fresh(router, device=None):
+    return bool((device is None or not device.observation_uncertain)
+                and router.last_seen and router.observation_at and not router.source_error
                 and (now()-router.last_seen).total_seconds() <= current_app.config["PRESENCE_TTL_SECONDS"]
                 and (now()-router.observation_at).total_seconds() <= current_app.config["PRESENCE_TTL_SECONDS"])
 
@@ -170,7 +171,7 @@ def device_state(device, router=None):
     individual = db.session.get(StudentRule, binding.id) if binding else None
     return {"id": device.id, "router_id": router.id, "router_name": router.name, "room_id": room.id,
             "segment_id": device.segment_id, "name": device.name, "mac": device.mac, "ip": device.ip,
-            "epoch": device.epoch, "presence": "unknown" if not is_fresh(router) else "online" if device.associated else "offline",
+            "epoch": device.epoch, "presence": "unknown" if not is_fresh(router, device) else "online" if device.associated else "offline",
             "observed_at": stamp(device.observed_at), "profile": profile, "reason": reason,
             "user": {"id": user.id, "name": user.name, "role": user.role} if user else None,
             "session_id": binding.id if binding else None, "binding_method": binding.method if binding else None,
@@ -372,7 +373,7 @@ def enrollment_create(router_id):
 def bind_device(device_id):
     device, router = device_scope(device_id)
     data = body({"user_id", "epoch", "seconds", "confirmed"}, {"user_id", "epoch", "confirmed"})
-    if data["confirmed"] is not True or data["epoch"] != device.epoch or not is_fresh(router) or not device.associated:
+    if data["confirmed"] is not True or data["epoch"] != device.epoch or not is_fresh(router, device) or not device.associated:
         raise ApiError("fresh_device_confirmation_required", 409)
     user = find(User, integer(data["user_id"]))
     if user.role_expires_at <= now():
@@ -583,6 +584,6 @@ def presence_query():
                      and binding.revoked_at is None and identity.role_expires_at > now())
         items.append({"session_id": binding.id, "device_id": device.id, "router_id": router.id,
                       "room_id": router.room_id, "bound": valid,
-                      "presence": "unknown" if not valid or not is_fresh(router) else "online" if device.associated else "offline",
+                      "presence": "unknown" if not valid or not is_fresh(router, device) else "online" if device.associated else "offline",
                       "observed_at": stamp(device.observed_at)})
     return jsonify(items=items, observed_at=stamp(now()))

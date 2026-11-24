@@ -79,6 +79,8 @@ Bearer JWT HS256 с `GUARD_EXAM_SERVICE_SECRET`: `sub:"geekexam", aud:"guard:exa
 
 `boot_id` новый на запуск процесса, `sequence` монотонен внутри него. Идентичный повтор принят идемпотентно, изменённое/старое сообщение отвергается. Возврат к завершённому boot запрещён. Ошибка источника: `complete:false, devices:[], source_error:"code"`. Она не считается полным отсутствием клиентов. При смене IP/сегмента/epoch, перезапуске агента и подтверждённом отключении старая пользовательская привязка отзывается.
 
+При полном чтении таблицы Wi-Fi агент может передать `unresolved_macs` со станциями, для которых роутер пока не подтвердил сегмент. Эти адреса исключаются из `devices`. Guard помечает присутствие таких устройств как `unknown` и сохраняет время последнего подтверждения. Остальные станции обрабатываются в обычном порядке. Перед обновлением сервиса на существующей базе выполните `flask --app guard_service:create_app upgrade-device-observation`.
+
 Ответ: `{server_time,policy,policy_hash}`. Policy содержит `schema_version:1,router_id,room_id,revision,manual_restriction,restrictions,resources,segments,devices,unknown_profile:"bootstrap"`. В `devices[].choices` находятся упорядоченные варианты `{profile,when,expires_at,requires_session,reason}`. `when` — `always|restricted|unrestricted`. Истёкший вариант пропускается локально без новой версии сервера; `requires_session:true` допускается только при совпадении MAC/IP/epoch со свежим локальным наблюдением. Исключение устройства привязано к MAC и имеет `requires_session:false`.
 
 Хеш — SHA256 UTF-8 JSON с сортировкой ключей, без пробелов, `ensure_ascii:false`. Агент дополнительно проверяет схему, router_id и локально разрешённые интерфейсы. Политика не содержит паролей роутера или команд shell/CLI.

@@ -90,6 +90,8 @@ def complete():
     if len(devices) != 1:
         raise ApiError('unique_lan_device_required', 409)
     device = devices[0]
+    if device.observation_uncertain:
+        raise ApiError('fresh_observation_required', 409)
     segment = db.session.get(Segment, device.segment_id)
     if segment.purpose != 'student':
         raise ApiError('student_network_required', 409)

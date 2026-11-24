@@ -187,10 +187,32 @@ def test_uptime_cannot_preserve_epoch_across_network_identity_change(change):
     assert observer.read()[0]["epoch"] != first
 
 
-def test_bad_or_unknown_association_cannot_become_complete_offline_observation():
+def test_unresolved_station_does_not_become_an_absence_or_hide_its_neighbor():
     rci = FakeRci()
     rci.stations.append({"mac":"02:00:00:00:00:03","uptime":10})
-    with pytest.raises(RouterError): Observer(rci, ["Bridge1"]).read()
+    records = Observer(rci, ["Bridge1"]).read()
+    assert [r["mac"] for r in records] == [rci.stations[0]["mac"]]
+    assert records.unresolved_macs == [rci.stations[1]["mac"]]
+
+
+def test_incomplete_hotspot_uses_live_ap_membership_and_captive_address():
+    rci = FakeRci()
+    read = rci.read
+    topology = {"AP1": {"type": "AccessPoint", "group": "Bridge1"}, "Bridge1": {
+        "type": "Bridge", "bridge": {"interface": [{"interface": "AP1", "link": True}]}}}
+    rci.read = lambda key: topology if key == "interfaces" else read(key)
+    observer = Observer(rci, ["Bridge1"], address_resolver=lambda mac, bridge: "10.1.30.23")
+    observer.address_resolver_interfaces = {"Bridge1"}
+    first = observer.read()[0]
+    rci.hosts[0]["interface"] = None
+    rci.stations[0]["uptime"] += 5
+    assert observer.read()[0] == first
+    topology["Bridge1"]["bridge"]["interface"][0]["link"] = False
+    sample = observer.read()
+    assert sample == [] and sample.unresolved_macs == [first["mac"]]
+    topology["Bridge1"]["bridge"]["interface"][0]["link"] = True
+    rci.stations[0]["uptime"] += 5
+    assert observer.read()[0]["epoch"] == first["epoch"]
 
 
 def test_associated_client_waiting_for_dhcp_has_no_ipv4_and_name_is_sanitized():

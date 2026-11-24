@@ -178,6 +178,8 @@ def complete():
     if len(devices) != 1:
         raise ApiError('unique_lan_device_required', 409)
     device = devices[0]
+    if device.observation_uncertain:
+        raise ApiError('fresh_observation_required', 409)
     if data['mac'] != device.mac or data['epoch'] != device.epoch:
         raise ApiError('connection_changed', 409)
     user = db.session.get(User, row.user_id)
@@ -235,7 +237,7 @@ def consume():
     session = db.session.get(NetworkSession,row.session_id)
     if not endpoint or not endpoint.enabled or endpoint.origin != row.endpoint_origin or router.room_id != room.id:
         raise ApiError('endpoint_changed',409)
-    if not is_fresh(router) or not device.associated or router.boot_id != row.boot_id or device.epoch != row.epoch or session.user_id != row.user_id or session.revoked_at or session.expires_at <= now() or active_session(device,router) != session:
+    if not is_fresh(router, device) or not device.associated or router.boot_id != row.boot_id or device.epoch != row.epoch or session.user_id != row.user_id or session.revoked_at or session.expires_at <= now() or active_session(device,router) != session:
         raise ApiError('fresh_observation_required',409)
     if scope != 'attempt' and session.method == 'browser_lan_proof':
         raise ApiError('device_not_authorized', 409)

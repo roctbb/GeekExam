@@ -19,17 +19,17 @@ def record(router, detected, complete):
     latest = db.select(WifiTransition.id).where(WifiTransition.device_id == Device.id,
         WifiTransition.room_id == router.room_id).order_by(WifiTransition.detected_at.desc(),
         WifiTransition.id.desc()).limit(1).correlate(Device).scalar_subquery()
-    rows = db.session.execute(db.select(Device.id, Device.associated, WifiTransition.state,
+    rows = db.session.execute(db.select(Device.id, Device.associated, Device.observation_uncertain, WifiTransition.state,
         WifiTransition.detected_at).outerjoin(WifiTransition, WifiTransition.id == latest)
         .where(Device.router_id == router.id,
                db.exists().where(NetworkSession.device_id == Device.id))).all()
     end = freshness_end(router)
-    for device_id, associated, previous, since in rows:
+    for device_id, associated, uncertain, previous, since in rows:
         if end and end < detected and previous in ('online', 'offline'):
             db.session.add(WifiTransition(room_id=router.room_id, device_id=device_id,
                 detected_at=max(end, since), state='unknown'))
             previous = 'unknown'
-        state = ('online' if associated else 'offline') if complete else 'unknown'
+        state = ('online' if associated else 'offline') if complete and not uncertain else 'unknown'
         if state != previous:
             db.session.add(WifiTransition(room_id=router.room_id, device_id=device_id,
                                          detected_at=detected, state=state))

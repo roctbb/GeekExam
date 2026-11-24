@@ -80,7 +80,8 @@ def handover_state():
     if not router.boot_id or not is_fresh(router):
         raise ApiError('fresh_observation_required',409)
     segments={s.id:s.interface for s in db.session.execute(db.select(Segment).where(Segment.router_id==router.id)).scalars()}
-    devices=db.session.execute(db.select(Device).where(Device.router_id==router.id,Device.associated.is_(True))).scalars().all()
+    devices=db.session.execute(db.select(Device).where(Device.router_id==router.id,Device.associated.is_(True),
+        Device.observation_uncertain.is_(False))).scalars().all()
     result={'server_time':stamp(now()),'observed_at':stamp(router.observation_at),'boot_id':router.boot_id,
             'next_sequence':router.last_sequence+1,'devices':[
                 {'mac':d.mac,'ip':d.ip,'epoch':d.epoch,'interface':segments[d.segment_id]} for d in devices]}
@@ -92,7 +93,7 @@ def handover_state():
 def sync():
     from .exam_presence import network_event, source_transition
     router = authenticate_agent()
-    data = body({"boot_id", "sequence", "complete", "devices", "source_error", "source_age_seconds",
+    data = body({"boot_id", "sequence", "complete", "devices", "unresolved_macs", "source_error", "source_age_seconds",
                  "mode", "model", "firmware", "capabilities"},
                 {"boot_id", "sequence", "complete", "devices", "mode"})
     boot_id = text(data["boot_id"], 80)
@@ -101,6 +102,12 @@ def sync():
         raise ApiError("invalid_observation")
     if not isinstance(data["devices"], list) or len(data["devices"]) > 1024:
         raise ApiError("invalid_device_list")
+    unresolved = data.get("unresolved_macs", [])
+    if not isinstance(unresolved, list) or len(unresolved) + len(data["devices"]) > 1024:
+        raise ApiError("invalid_device_list")
+    uncertain = {mac_address(value) for value in unresolved}
+    if len(uncertain) != len(unresolved) or (uncertain and not data["complete"]):
+        raise ApiError("invalid_observation")
     source_age = integer(data.get("source_age_seconds", 0), 0, 86400)
     from flask import current_app
     usable = source_age <= current_app.config["PRESENCE_TTL_SECONDS"]
@@ -126,7 +133,7 @@ def sync():
         if not isinstance(item, dict) or set(item) - {"mac", "ip", "name", "epoch", "interface"} or not {"mac", "epoch", "interface"} <= set(item):
             raise ApiError("invalid_device")
         mac = mac_address(item["mac"])
-        if mac in seen or item["interface"] not in segments:
+        if mac in seen or mac in uncertain or item["interface"] not in segments:
             raise ApiError("duplicate_mac_or_unknown_segment")
         seen.add(mac)
         ip = item.get("ip")
@@ -179,10 +186,15 @@ def sync():
             changed = True
         device.ip, device.epoch, device.segment_id = ip, epoch, segment.id
         device.name, device.associated, device.observed_at = name, True, observed_at
+        if device.observation_uncertain:
+            device.observation_uncertain = False
     if data["complete"] and usable:
+        seen.update(uncertain)
         departed = sum(mac not in seen and device.associated for mac,device in known.items())
         associated = sum(device.associated for device in known.values())
         for mac, device in known.items():
+            if device.observation_uncertain != (mac in uncertain):
+                device.observation_uncertain = mac in uncertain
             if mac not in seen and device.associated:
                 last_confirmed = device.observed_at
                 device.associated, device.observed_at = False, observed_at

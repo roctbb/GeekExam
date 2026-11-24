@@ -69,6 +69,30 @@ def test_source_outage_never_becomes_individual_departure(app, login, enroll):
     assert snap(app,session)['items'][0]['state']=='unknown'
 
 
+def test_incomplete_station_only_marks_its_device_unknown(app, login, enroll):
+    headers, _ = enroll('router-a')
+    _, session = bind(app, login, headers)
+    first = observation()['devices'][0]
+    other = dict(first, mac='02:00:00:00:00:02', ip='192.0.2.140')
+    sync(app, headers, observation(sequence=1, devices=[first, other]))
+    app.clock.value += timedelta(seconds=5)
+    partial = observation(sequence=2, devices=[other], unresolved_macs=[first['mac']])
+    sync(app, headers, partial)
+    sync(app, headers, partial)
+    result = snap(app, session)
+    assert result['items'][0]['state'] == 'unknown'
+    assert result['room']['routers'][0]['fresh']
+    assert not any(e['kind'] == 'device_disconnected' for e in result['events'])
+    live = app.test_client().post('/api/v1/agent/handover', headers=headers, json={})
+    assert [row['mac'] for row in live.json['devices']] == [other['mac']]
+    app.clock.value += timedelta(seconds=5)
+    sync(app, headers, observation(sequence=3, devices=[first, other]))
+    assert snap(app, session)['items'][0]['state'] == 'online'
+    sync(app, headers, observation(sequence=4, devices=[other], unresolved_macs=[first['mac']]))
+    sync(app, headers, observation(sequence=5, devices=[other]))
+    assert snap(app, session)['items'][0]['state'] == 'offline'
+
+
 def test_revocation_or_expired_identity_is_unbound_not_physical_departure(app, login, enroll):
     headers,_=enroll('router-a')
     _,session=bind(app,login,headers)

@@ -38,7 +38,9 @@ def prepare(config,destination):
     for station in stations:
         mac=station['mac'].lower();device=devices.get(mac)
         if not device or mac not in hosts:continue
-        interface=hosts[mac].get('interface',{}).get('id')
+        entry=hosts[mac].get('interface')
+        if not isinstance(entry,dict):continue
+        interface=entry.get('id')
         interface=aliases.get(interface,interface)
         age=uptime(station.get('uptime'))
         if age<gap or interface!=device['interface']:continue

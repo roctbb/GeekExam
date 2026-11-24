@@ -9,6 +9,28 @@ from .rci import RouterError, normalize_mac
 OBSERVATION_TTL = 20
 
 
+class Observation(list):
+    def __init__(self):
+        super().__init__()
+        self.unresolved_macs = []
+
+
+def station_bridge(interfaces, ap):
+    station_ap = interfaces.get(ap) if isinstance(ap, str) else None
+    if not isinstance(station_ap, dict) or station_ap.get("type") != "AccessPoint":
+        return None
+    bridge = station_ap.get("group")
+    segment = interfaces.get(bridge) if isinstance(bridge, str) else None
+    if not isinstance(segment, dict) or segment.get("type") != "Bridge":
+        return None
+    details = segment.get("bridge")
+    members = details.get("interface") if isinstance(details, dict) else None
+    if isinstance(members, list) and any(isinstance(row, dict) and row.get("interface") == ap
+                                         and row.get("link") is True for row in members):
+        return bridge
+    return None
+
+
 def table(value, key):
     if not isinstance(value, dict) or not isinstance(value.get(key), list):
         raise RouterError("unsupported_" + key + "_schema")
@@ -48,18 +70,30 @@ class Observer:
         stations = table(self.client.read("associations"), "station")
         association_received = time.monotonic()
         hosts = {normalize_mac(host["mac"]): host for host in hosts}
-        current, records, seen_ips = {}, [], set()
+        current, records, seen_ips, stations_seen = {}, Observation(), set(), set()
+        interfaces = None
         for station in stations:
             mac = normalize_mac(station["mac"])
-            if mac in current:
+            if mac in stations_seen:
                 raise RouterError("duplicate_wifi_association")
-            host = hosts.get(mac)
-            if host is None:
-                raise RouterError("association_without_network_identity")
-            interface = host.get("interface", {})
-            if not isinstance(interface, dict) or not isinstance(interface.get("id"), str):
-                raise RouterError("unsupported_hotspot_interface")
-            interface = interface["id"]
+            stations_seen.add(mac)
+            host = hosts.get(mac, {})
+            entry = host.get("interface")
+            interface = entry.get("id") if isinstance(entry, dict) else None
+            if not isinstance(interface, str) or not interface:
+                if interfaces is None:
+                    try:
+                        topology = self.client.read("interfaces")
+                    except (RouterError, OSError):
+                        topology = None
+                    interfaces = topology if isinstance(topology, dict) else {}
+                interface = station_bridge(interfaces, station.get("ap"))
+                if not interface or (interface in self.interfaces and
+                                     (not self.address_resolver or interface not in self.address_resolver_interfaces)):
+                    records.unresolved_macs.append(mac)
+                    if mac in self.previous:
+                        current[mac] = self.previous[mac]
+                    continue
             interface = self.aliases.get(interface, interface)
             if interface not in self.interfaces:
                 continue
