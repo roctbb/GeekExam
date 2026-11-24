@@ -217,6 +217,27 @@ class PlatformRegressionTests(unittest.TestCase):
             attempt_id = joined.json['attempt_id']
             course_sync.assert_called_once_with(active=[{'id': 'lease', 'user_id': 3}])
         url = f'/api/attempts/{attempt_id}'
+        def protected_read(revision=None):
+            headers = {'X-Attempt-Revision': revision} if revision else {}
+            with patch('guard_client.call', return_value=proof_round):
+                challenge = student.get(url, headers=headers)
+            self.assertEqual(challenge.status_code, 428)
+            headers.update({'X-Guard-Ticket': challenge.json['guard_proof']['ticket'], 'X-Guard-Proofs': 'proof'})
+            with patch('guard_client.call', return_value=candidate):
+                return student.get(url, headers=headers).json
+
+        initial = protected_read()
+        with patch('routes.attempts._attempt_detail', side_effect=AssertionError('serialized unchanged test')):
+            unchanged = protected_read(initial['revision'])
+        self.assertTrue(unchanged['unchanged'])
+        self.assertIn('server_time', unchanged)
+        self.assertNotIn('questions', unchanged)
+        self.assertNotIn('answers', unchanged)
+        self.assertEqual(self.login(3).get(url, headers={'X-Attempt-Revision': initial['revision']}).status_code, 403)
+        self.change(test={'time_limit': 20})
+        extended = protected_read(initial['revision'])
+        self.assertIn('questions', extended)
+        self.assertNotEqual(extended['revision'], initial['revision'])
         socket = self.socketio.test_client(self.app, flask_test_client=student)
         room = {'room': f'attempt_{attempt_id}'}
         with patch('guard_client.call', return_value=proof_round):
@@ -243,12 +264,15 @@ class PlatformRegressionTests(unittest.TestCase):
         headers = {'X-Guard-Ticket': ticket, 'X-Guard-Proofs': 'proof'}
         self.assertEqual(student.get(url, headers=headers).status_code, 403)
         with patch('guard_client.call', side_effect=GuardUnavailable('proof_not_ready')):
-            self.assertEqual(student.put(save_url, headers=headers, json={'value': {'text': '42'}}).status_code, 403)
+            refused = student.put(save_url, headers=headers, json={'value': {'text': '42'}})
+            self.assertEqual(refused.status_code, 403)
+            self.assertEqual(refused.json['error_code'], 'guard_proof_unconfirmed')
         with self.app.app_context():
             self.assertIsNone(db.session.get(Answer, answer_id).value)
         candidate['session_id'] = 'renewed-on-original-device'
         with patch('guard_client.call', return_value=candidate):
             self.assertEqual(student.put(save_url, headers=headers, json={'value': {'text': '42'}}).status_code, 200)
+        self.assertTrue(protected_read(extended['revision'])['unchanged'])
         with self.app.app_context():
             self.assertEqual(db.session.get(AttemptPresence, attempt_id).guard_session_id, candidate['session_id'])
         with patch('guard_client.call', return_value=proof_round):

@@ -20,6 +20,9 @@ api.interceptors.response.use(
     if (err.response?.status === 401) {
       window.location.href = '/auth/login?next=' + encodeURIComponent(window.location.pathname)
     }
+    if (response?.status === 403 && response.data?.error_code === 'guard_authorization_required') {
+      window.dispatchEvent(new CustomEvent('geekexam:guard-denied', { detail: err }))
+    }
     return Promise.reject(err)
   }
 )
@@ -63,7 +66,9 @@ export default {
   }),
   // Attempts
   joinTest: (code, proof = {}) => api.post('/join', { code, ...proof }),
-  getAttempt: (id) => api.get(`/attempts/${id}`),
+  getAttempt: (id, revision) => api.get(`/attempts/${id}`, {
+    headers: revision ? { 'X-Attempt-Revision': revision } : {},
+  }),
   deleteAttempt: (id) => api.delete(`/attempts/${id}`),
   finishAttempt: (id) => api.post(`/attempts/${id}/finish`),
   recheckAttempt: (id) => api.post(`/attempts/${id}/recheck`),

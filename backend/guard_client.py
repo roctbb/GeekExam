@@ -33,6 +33,8 @@ def call(path,actor_id,**payload):
             reason = problem.get('error')
             if reason in {'restriction_pending', 'restriction_busy', 'different_device', 'enforcement_unavailable'}:
                 raise GuardUnavailable(reason)
+            if reason in {'device_not_authorized', 'identity_refresh_required', 'endpoint_changed', 'restriction_missing'}:
+                raise GuardUnavailable('access_denied')
             raise GuardUnavailable('proof_not_ready')
         if response.status_code == 409 and path == 'proofs/start':
             problem = response.json()

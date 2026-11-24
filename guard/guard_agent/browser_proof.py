@@ -68,6 +68,10 @@ def validated_settings(value):
             'diagnostics':value.get('diagnostics') is True}
 
 
+class ClassroomHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 64
+
+
 class LanProofServer:
     def __init__(self, settings, cloud, observe, boot_id, resolve_peer=None):
         self.settings = validated_settings(settings)
@@ -76,7 +80,7 @@ class LanProofServer:
         if self.settings.get('nat_peers') and not resolve_peer:
             raise RouterError('nat_peer_resolver_required')
         self.lock, self.recent = threading.Lock(), {}
-        self.slots = threading.BoundedSemaphore(4)
+        self.slots = threading.BoundedSemaphore(32)
         owner = self
 
         def diagnostic(status, reason=None):
@@ -206,7 +210,7 @@ class LanProofServer:
                 finally:
                     owner.slots.release()
 
-        self.server = ThreadingHTTPServer((self.settings['listen'],self.settings['port']),Handler)
+        self.server = ClassroomHTTPServer((self.settings['listen'],self.settings['port']),Handler)
         self.server.daemon_threads = True
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2

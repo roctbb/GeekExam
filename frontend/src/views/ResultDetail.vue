@@ -109,7 +109,7 @@ const live = createLiveRefresh({
   room: `attempt_${route.params.id}`,
   fetchSnapshot: async () => (await api.myAttemptResults(route.params.id)).data,
   applySnapshot: data => { attempt.value = data },
-  shouldPoll: () => false, pollOnError: false,
+  shouldPoll: joined => !joined && !attempt.value?.is_checked, pollOnError: false,
   onError: error => {
     if (error?.response?.status === 422) {
       live.stop()

@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from .enforcer import local_ipv6_only
 from .captive_acl import CaptiveACL
+from .batched_read import BatchedRead
 from .control_tunnel import nat_peers, private_address
 from .lan_radius import LanRadius
 from .policy import profile_for, parse_time
@@ -78,6 +79,7 @@ class CaptiveEnforcer(RciClient):
                                 settings['auth_port'], settings['acct_port'])
         self.renewed = {}
         self.probed, self.session_cache = {}, (0, [])
+        self.read_nat = BatchedRead(self._nat_snapshot)
         self.radius.start()
 
     def address_for(self, mac, interface):
@@ -129,9 +131,13 @@ class CaptiveEnforcer(RciClient):
         ports = {self.proof_port, 443} if self.guard_https else {self.proof_port}
         if peer not in self.nat_peer_ips or local != self.listen or local_port not in ports:
             return None
+        rows, network = self.read_nat()
+        return original_lan_peer(rows,peer,peer_port,local,local_port,network)
+
+    def _nat_snapshot(self):
         config = self.api('/rci/interface/'+self.chilli)['ip']['address']
         network = ipaddress.IPv4Network(config['address']+'/'+config['mask'],strict=False)
-        return original_lan_peer(self.api('/rci/show/ip/nat'),peer,peer_port,local,local_port,network)
+        return self.api('/rci/show/ip/nat'), network
 
     def sessions(self):
         result = self.api('/rci/parse', 'show interface '+self.chilli+' chilli')

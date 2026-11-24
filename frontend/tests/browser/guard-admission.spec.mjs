@@ -159,3 +159,41 @@ test('strict attempt proves a direct open and an autosave separately', async ({ 
   await page.getByRole('button', { name: 'Проверить подключение' }).click()
   await expect(page.getByText('Строгий режим ·', { exact: false })).toBeVisible()
 })
+
+test('strict polling keeps the editor on a temporary failure and resends the draft after recovery', async ({ page }) => {
+  const state = await mockPlatform(page)
+  Object.assign(state.attempt, { strict_mode: true, revision: 'v1' })
+  let compact = 0
+  await page.route('**/api/attempts/1', route => {
+    if (!state.fail['GET /api/attempts/1'] && route.request().headers()['x-attempt-revision'] === 'v1') {
+      compact++
+      return route.fulfill({ json: { unchanged: true, revision: 'v1', time_left: null } })
+    }
+    return route.fallback()
+  })
+  await page.clock.install()
+  await page.goto('/attempt/1')
+  const editor = page.locator('textarea, input[type=text]').first()
+  await expect(editor).toBeVisible()
+  await page.clock.fastForward(15500)
+  await expect.poll(() => compact).toBe(1)
+  expect(state.reads).toBe(1)
+
+  state.fail['PUT /api/answers/1'] = { status: 403, error_code: 'guard_proof_unconfirmed' }
+  state.fail['GET /api/attempts/1'] = { status: 503, error_code: 'guard_authorization_required' }
+  await editor.fill('черновик')
+  await page.clock.fastForward(1000)
+  await expect(page.getByText('Проверяем связь с кабинетом…')).toBeVisible()
+  await expect(editor).toHaveValue('черновик')
+  expect(state.saves).toHaveLength(0)
+  await page.clock.fastForward(31000)
+  const reconnect = page.getByRole('button', { name: 'Проверить подключение' })
+  await expect(reconnect).toBeVisible()
+  await expect(editor).toHaveCount(0)
+
+  state.fail = {}
+  await reconnect.click()
+  await expect(editor).toHaveValue('черновик')
+  await expect(page.getByText('Все изменения сохранены')).toBeVisible()
+  expect(state.saves).toEqual([{ text: 'черновик' }])
+})

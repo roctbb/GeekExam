@@ -2,6 +2,9 @@ import ipaddress
 import json
 import ssl
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest.mock import Mock
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, HTTPSHandler, Request
@@ -9,6 +12,7 @@ from urllib.request import build_opener, ProxyHandler, HTTPSHandler, Request
 import pytest
 
 from guard_agent.browser_proof import LanProofServer, validated_settings
+from guard_agent.batched_read import BatchedRead
 from guard_agent.rci import RouterError
 
 
@@ -34,6 +38,38 @@ def test_production_listener_requires_private_bind_tls_and_explicit_student_subn
         with pytest.raises(RouterError):validated_settings({**config,**changes})
     key.chmod(0o644)
     with pytest.raises(RouterError,match='tls_key_must'):validated_settings(config)
+
+
+def test_classroom_burst_completes_individual_tls_proofs_from_one_observation(tls):
+    key, cert = tls
+    classroom = Barrier(24)
+    class Cloud:
+        def post(self, path, data):
+            if path == 'proofs/inspect':
+                classroom.wait(timeout=8)
+            return {'id': data['token']}
+    settings = dict(listen='127.0.0.1', port=0, networks=[ipaddress.IPv4Network('127.0.0.0/24')],
+                    allowed_origins={'https://exam.test'}, cert=str(cert), key=str(key))
+    observe = Mock(return_value=[dict(ip='127.0.0.1', mac='02:00:00:00:00:01', epoch='current')])
+    with patch('guard_agent.browser_proof.validated_settings', return_value=settings):
+        server = LanProofServer({}, Cloud(), BatchedRead(observe), 'boot')
+    host = '127.0.0.1:' + str(server.server.server_port)
+    settings.update(host=host, listen='127.0.0.2', origin='https://' + host)
+    context = ssl.create_default_context(cafile=str(cert))
+    def prove(token):
+        opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context))
+        request = Request(settings['origin'] + '/v1/browser-proof', data=json.dumps({'token': token}).encode(),
+                          headers={'Origin': 'https://exam.test', 'Content-Type': 'application/json'})
+        with opener.open(request, timeout=10) as reply:
+            return json.load(reply)['id']
+    tokens = [f'{number:043d}' for number in range(classroom.parties)]
+    server.start()
+    try:
+        with ThreadPoolExecutor(len(tokens)) as pool:
+            assert list(pool.map(prove, tokens)) == tokens
+        assert observe.call_count == 1
+    finally:
+        server.stop()
 
 
 def test_tls_request_uses_actual_socket_peer_and_rejects_browser_ip_claims(tls):

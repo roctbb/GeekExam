@@ -43,7 +43,7 @@ def attempt_access_allowed(attempt, *, presence_only=False, socket_proof=None):
         return True
     if not state.restriction_id:
         return False
-    admission = Admission.for_test(attempt.test, config, attempt.user_id, attempt)
+    admission = Admission.for_test(attempt.test_id, config, attempt.user_id, attempt)
     if socket_proof is None:
         operation = [request.method, request.path, attempt.id]
         if getattr(g, 'guard_request', None) == (admission, operation):
@@ -70,11 +70,11 @@ class Admission:
     router_id: str | None = None
 
     @classmethod
-    def for_test(cls, test, config, user_id, attempt=None):
+    def for_test(cls, test_id, config, user_id, attempt=None):
         if not config.guard_room_id or not config.configured_by:
             abort(admission_error('Для теста с Guard преподаватель должен выбрать кабинет.', 409))
         state = db.session.get(AttemptPresence, attempt.id) if attempt and config.strict_mode else None
-        return cls(test.id, user_id, config.version, config.guard_room_id, config.configured_by, bool(config.strict_mode),
+        return cls(test_id, user_id, config.version, config.guard_room_id, config.configured_by, bool(config.strict_mode),
                    state.restriction_id if state else None, state.guard_device_id if state else None,
                    state.guard_router_id if state else None)
 
@@ -152,12 +152,14 @@ def consume_proof(admission, ticket, proof_ids, *, operation=None):
     if admission.strict:
         payload['restriction'] = ({'id': admission.restriction_id, 'device_id': admission.device_id,
                                    'router_id': admission.router_id} if admission.restriction_id else {})
+    unconfirmed = False
     for proof_id in dict.fromkeys(proof_ids):
         try:
             candidate = guard_client.call('proofs/consume', admission.actor_id, proof_id=proof_id,
                                           **payload)
         except guard_client.GuardUnavailable as failure:
             if failure.reason == 'proof_not_ready':
+                unconfirmed = True
                 continue
             abort(_guard_error(failure))
         if confirmed_evidence(candidate, admission.user_id):
@@ -169,6 +171,12 @@ def consume_proof(admission, ticket, proof_ids, *, operation=None):
                         admission.restriction_id, admission.device_id, admission.router_id):
                     abort(_guard_error(guard_client.GuardUnavailable('different_device')))
             return candidate, proof_id
+    if unconfirmed and operation:
+        # A busy LAN listener or a lost reply does not confirm this operation.
+        response = jsonify(error='Пока не удалось подтвердить связь с кабинетом.', error_code='guard_proof_unconfirmed')
+        response.status_code = 403
+        response.headers['Cache-Control'] = 'no-store'
+        abort(response)
     abort(admission_error())
 
 
@@ -262,7 +270,7 @@ def verify_request_proof():
     config = db.session.get(PresenceConfig, attempt.test_id)
     if attempt.finished_at or not config or not config.strict_mode:
         return
-    admission = Admission.for_test(attempt.test, config, attempt.user_id, attempt)
+    admission = Admission.for_test(attempt.test_id, config, attempt.user_id, attempt)
     if not admission.restriction_id:
         abort(admission_error())
     previous_session = db.session.get(AttemptPresence, attempt.id).guard_session_id
@@ -273,7 +281,7 @@ def verify_request_proof():
         if not attempt or attempt.finished_at:
             abort(admission_error())
         config = db.session.get(PresenceConfig, attempt.test_id)
-        if not requires_guard(config) or Admission.for_test(attempt.test, config, attempt.user_id, attempt) != admission:
+        if not requires_guard(config) or Admission.for_test(attempt.test_id, config, attempt.user_id, attempt) != admission:
             abort(admission_error())
         state = db.session.get(AttemptPresence, attempt.id)
         if state.guard_session_id == previous_session:

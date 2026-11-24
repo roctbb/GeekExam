@@ -16,10 +16,25 @@ test('lost heartbeat acknowledgement retries the same sequence and visibility hi
   const sent = []; let fail = true, visible = true
   const h = harness({ visible: () => visible, heartbeat: async data => { sent.push(data); if (fail) { fail = false; throw Error('lost ack') } return { enabled: true } } })
   h.controller.start(); await settled()
-  assert.equal(h.states.at(-1).state, 'offline')
+  assert.equal(h.states.at(-1).state, 'retrying')
   visible = false; await h.tick()
   assert.deepEqual(sent[0], sent[1]); assert.equal(sent[1].sequence, 1)
   await h.tick(); assert.equal(sent[2].sequence, 2); assert.equal(sent[2].visible, false)
+  h.controller.stop()
+})
+test('a short outage stays retrying until the server contact window expires', async () => {
+  let at = 0, reachable = true
+  const h = harness({ now: () => at, heartbeat: async () => {
+    if (!reachable) throw Error('lost')
+    return { enabled: true }
+  } })
+  h.controller.start(); await settled()
+  reachable = false; at = 6000; await h.tick()
+  assert.equal(h.states.at(-1).state, 'retrying')
+  at = 20001; await h.tick()
+  assert.equal(h.states.at(-1).state, 'offline')
+  reachable = true; await h.tick()
+  assert.equal(h.states.at(-1).state, 'online')
   h.controller.stop()
 })
 test('reload resumes saved client with next server sequence', async () => {

@@ -13,11 +13,12 @@
 
     <div v-if="presenceState.state !== 'disabled' && !store.attempt.finished_at" class="small mb-2" role="status"
       :class="presenceState.state === 'offline' ? 'text-danger' : 'text-muted'">
-      {{ presenceState.state === 'offline' ? 'Нет подтверждения связи с GeekExam' : presenceState.state === 'online' ? 'Связь с GeekExam установлена' : 'Подключение к GeekExam…' }}
+      {{ presenceState.state === 'offline' ? 'Нет подтверждения связи с GeekExam' : presenceState.state === 'retrying' ? 'Повторяем проверку связи с GeekExam…' : presenceState.state === 'online' ? 'Связь с GeekExam установлена' : 'Подключение к GeekExam…' }}
       <span v-if="presenceState.code"> · Код подключения: <strong>{{ presenceState.code }}</strong></span>
       <span v-if="presenceState.state === 'offline' && presenceState.lastAck"> · Последнее подтверждение: {{ new Date(presenceState.lastAck).toLocaleTimeString('ru') }}</span>
     </div>
     <p v-if="store.attempt.strict_mode && !store.attempt.finished_at" class="small text-muted mb-2">Строгий режим · Работайте с этого устройства в сети кабинета. Материалы курсов CodingProjects откроются после сдачи.</p>
+    <p v-if="checkingNetwork" class="small text-warning mb-2" role="status">Проверяем связь с кабинетом…</p>
     <div v-if="!store.attempt.finished_at && !['idle','disabled'].includes(deviceProofState)" class="small text-muted mb-2" role="status">
       {{ deviceProofState === 'bound' ? 'Устройство привязано к попытке' : deviceProofState === 'checking' ? 'Определяем устройство в сети кабинета…' : deviceProofState === 'different_device' ? 'Эта попытка уже открыта на другом устройстве. Сообщите преподавателю.' : 'Сетевое подтверждение устройства пока не получено.' }}
       <button v-if="deviceProofState === 'unavailable'" class="btn btn-link btn-sm p-0 ms-1" @click="deviceBinder?.retry()">Повторить определение</button>
@@ -150,11 +151,42 @@ const saveState = ref('idle')
 const actionError = ref('')
 const loadError = ref('')
 const networkLock = ref('')
+const checkingNetwork = ref(false)
+let confirmedUntil = 0, connectionEpoch = 0
 
-function lockStrictAttempt(error) {
-  if (store.attempt?.strict_mode && !store.attempt.finished_at) {
+function strictOpen() {
+  return store.attempt?.strict_mode && !store.attempt.finished_at
+}
+
+function lockStrictAttempt(error, invalidate = true) {
+  if (strictOpen()) {
+    if (invalidate) connectionEpoch++
+    confirmedUntil = 0
+    checkingNetwork.value = false
     networkLock.value = error?.response?.data?.error || 'Подключитесь с исходного устройства к сети кабинета, чтобы продолжить.'
   }
+}
+
+function connectionFailed(error) {
+  if (!strictOpen()) return
+  const { status, data } = error?.response || {}
+  if (status === 401 || status === 404 || (status === 403 && data?.error_code !== 'guard_proof_unconfirmed')) {
+    lockStrictAttempt(error)
+  } else if (!networkLock.value) {
+    checkingNetwork.value = true
+    if (performance.now() >= confirmedUntil) lockStrictAttempt(null, false)
+  }
+}
+
+function guardDenied(event) { lockStrictAttempt(event.detail) }
+
+function confirmed(started, epoch) {
+  if (!strictOpen()) return true
+  if (epoch !== connectionEpoch || !navigator.onLine || performance.now() >= started + 30000) return false
+  confirmedUntil = Math.max(confirmedUntil, started + 30000)
+  checkingNetwork.value = false
+  networkLock.value = ''
+  return true
 }
 const guardAccessRequired = ref(false)
 const saveClosed = ref(false)
@@ -169,11 +201,13 @@ function draftStored(ok) {
   draftWarning.value = ok ? '' : 'Не удалось сохранить резервный черновик в браузере. Не закрывайте страницу, пока ответы не отправлены на сервер.'
 }
 const saver = createAnswerSaver(async (id, value) => {
+  const started = performance.now(), epoch = connectionEpoch
   try {
     await api.saveAnswer(id, value)
+    confirmed(started, epoch)
     draftStored(drafts.acknowledge(id, value))
   } catch (e) {
-    if (e?.response?.data?.error_code === 'guard_authorization_required') lockStrictAttempt(e)
+    if (epoch === connectionEpoch && (!e.response || e.response.data?.error_code?.startsWith('guard_') || e.response.status >= 500)) connectionFailed(e)
     if (e?.response?.data?.error_code === 'attempt_finished') { saveClosed.value = true; stopTimer() }
     throw e
   }
@@ -373,6 +407,7 @@ function syncTimerFromAttempt(attempt) {
 }
 
 function updateTimeLeft() {
+  if (strictOpen() && !networkLock.value && performance.now() >= confirmedUntil) lockStrictAttempt(null, false)
   if (finishing.value) return
   const remaining = attemptTimer.remaining()
   timeLeft.value = remaining
@@ -380,7 +415,9 @@ function updateTimeLeft() {
 }
 
 function mergeSnapshot(data) {
-  networkLock.value = ''
+  if (!data) return
+  if (strictOpen() && !data.finished_at && saveState.value === 'error' && !saveClosed.value && timeLeft.value !== 0) retrySaves()
+  if (data.unchanged) { syncTimerFromAttempt(data); return }
   // Do not replace typed values with an HTTP response that started before a
   // local edit/save. Only adopt check results for the exact displayed answer.
   Object.assign(store.attempt, data)
@@ -422,12 +459,14 @@ function stopTimer() {
 async function loadAttempt() {
   loadError.value = ''
   guardAccessRequired.value = false
+  const started = performance.now(), epoch = connectionEpoch
   try { await store.load(route.params.id) } catch (error) {
     guardAccessRequired.value = error.response?.data?.error_code === 'guard_authorization_required'
     loadError.value = guardAccessRequired.value ? error.response.data.error : 'Не удалось загрузить тест.'
     return
   }
   if (disposed) return
+  if (!confirmed(started, epoch)) lockStrictAttempt()
   const savedDrafts = drafts.entries()
   for (const answer of Object.values(store.answers)) {
     const draft = savedDrafts[answer.id]
@@ -459,9 +498,18 @@ async function loadAttempt() {
     socket: io({ path: '/socket.io', transports:['websocket'], autoConnect: false }),
     proveSocket: proveInClassroom,
     room: `attempt_${route.params.id}`,
-    fetchSnapshot: async () => {
-      try { return (await api.getAttempt(route.params.id)).data }
-      catch (error) { lockStrictAttempt(error); throw error }
+    fetchSnapshot: async conditional => {
+      const started = performance.now(), epoch = connectionEpoch
+      try {
+        const revision = conditional && !networkLock.value && !checkingNetwork.value ? store.attempt?.revision : undefined
+        const { data } = await api.getAttempt(route.params.id, revision)
+        if (disposed) return
+        if (data.finished_at) { networkLock.value = ''; checkingNetwork.value = false; return data }
+        if (confirmed(started, epoch)) return data
+      } catch (error) {
+        if (!disposed && epoch === connectionEpoch) connectionFailed(error)
+        throw error
+      }
     },
     applySnapshot: mergeSnapshot,
     applyAnswerUpdate: payload => {
@@ -470,9 +518,10 @@ async function loadAttempt() {
         store.applyWsUpdate(payload)
       }
     },
-    shouldPoll: () => store.attempt?.strict_mode && !store.attempt.finished_at, interval: 15000, pollOnError: false,
+    shouldPoll: joined => !store.attempt?.finished_at && (strictOpen() || !joined),
+    interval: strictOpen() ? 12000 + Math.random() * 3000 : 5000, retryInterval: 3500, pollOnError: false,
   })
-  live.start()
+  live.start({ hasSnapshot: strictOpen() })
 }
 
 onMounted(() => {
@@ -481,6 +530,7 @@ onMounted(() => {
   window.addEventListener('beforeunload', beforeUnload)
   window.addEventListener('online', onOnline)
   window.addEventListener('offline', lockStrictAttempt)
+  window.addEventListener('geekexam:guard-denied', guardDenied)
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
@@ -493,6 +543,7 @@ onUnmounted(() => {
   window.removeEventListener('beforeunload', beforeUnload)
   window.removeEventListener('online', onOnline)
   window.removeEventListener('offline', lockStrictAttempt)
+  window.removeEventListener('geekexam:guard-denied', guardDenied)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   live?.stop()
 })

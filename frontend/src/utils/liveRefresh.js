@@ -2,9 +2,10 @@
 // carry a versioned payload because they are not stored as final grades.
 export function createLiveRefresh({ socket, room, fetchSnapshot, applySnapshot,
   applyAnswerUpdate = () => {},
-  proveSocket, onError = () => {}, shouldPoll = () => true, pollOnError = true, interval = 5000,
+  proveSocket, onError = () => {}, shouldPoll = () => true, pollOnError = true, interval = 5000, retryInterval = interval,
   page = globalThis.document, network = globalThis.window }) {
-  let stopped = true, running = null, queued = false, timer = null
+  let stopped = true, running = null, queued = false, fullRequested = false, timer = null, initiallyLoaded = false, pollWhileJoining = false
+  let joined = false, connection = 0
   const events = ['attempt_checked', 'attempt_finished', 'time_limit_updated']
 
   function answerChecked(payload) {
@@ -13,9 +14,10 @@ export function createLiveRefresh({ socket, room, fetchSnapshot, applySnapshot,
     return refresh()
   }
 
-  function refresh() {
+  function refresh(conditional = false) {
     if (stopped) return Promise.resolve()
     queued = true
+    if (conditional !== true) fullRequested = true
     clearTimeout(timer)
     if (running) return running
     // Defer execution so even synchronously throwing fetchers share one promise.
@@ -23,45 +25,66 @@ export function createLiveRefresh({ socket, room, fetchSnapshot, applySnapshot,
       let failed = false
       do {
         queued = false
+        const conditional = !fullRequested
+        fullRequested = false
         try {
-          const data = await fetchSnapshot()
+          const data = await fetchSnapshot(conditional)
           if (!stopped && !queued) { applySnapshot(data); onError(null) }
+          if (queued && !conditional) fullRequested = true
           failed = false
         } catch (error) {
           failed = true
           if (!stopped && !queued) onError(error)
         }
       } while (!stopped && queued)
-      if (!stopped && ((failed && pollOnError) || shouldPoll())) timer = setTimeout(refresh, interval)
+      if (!stopped && ((failed && pollOnError) || shouldPoll(joined))) {
+        timer = setTimeout(() => refresh(true), failed ? retryInterval : interval)
+      }
     }).finally(() => { running = null })
     return running
   }
 
   function connect() {
+    const generation = ++connection
+    joined = false
+    const firstJoin = initiallyLoaded
+    initiallyLoaded = false
     socket.emit('join', { room }, async reply => {
+      if (stopped || generation !== connection) return
+      joined = reply?.status === 'joined'
       if (!stopped && reply?.guard_proof && proveSocket) {
         try {
           const { guard_ticket: ticket, proof_ids } = await proveSocket(reply.guard_proof)
-          if (!stopped) socket.emit('join', { room, guard: { ticket, proof_ids } }, ack => {
-            if (!stopped && ack?.error) onError(new Error('Guard не подтвердил подключение'))
+          if (!stopped && generation === connection) socket.emit('join', { room, guard: { ticket, proof_ids } }, ack => {
+            if (stopped || generation !== connection) return
+            joined = ack?.status === 'joined'
+            if (ack?.error) onError(new Error('Guard не подтвердил подключение'))
           })
         } catch (error) { if (!stopped) onError(error) }
       }
-      if (stopped) return
+      if (stopped || generation !== connection) return
       if (reply?.error) onError(new Error('Не удалось подписаться на обновления'))
-      refresh()
+      refresh(firstJoin)
     })
     // Also work with a lost acknowledgement; the reply triggers another fetch.
-    refresh()
+    if (!pollWhileJoining) refresh()
   }
   function visible() { if (!page?.hidden) refresh() }
+  function disconnected() {
+    connection++
+    joined = false
+    if (!stopped && shouldPoll(false)) refresh(true)
+  }
 
   return {
     refresh,
-    start() {
+    start({ hasSnapshot = false } = {}) {
       if (!stopped) return
       stopped = false
+      initiallyLoaded = hasSnapshot
+      pollWhileJoining = hasSnapshot && shouldPoll(false)
       socket.on('connect', connect)
+      socket.on('disconnect', disconnected)
       socket.on('answer_checked', answerChecked)
       socket.on('execution_created', refresh)
       for (const event of events) socket.on(event, refresh)
@@ -69,13 +92,15 @@ export function createLiveRefresh({ socket, room, fetchSnapshot, applySnapshot,
       network?.addEventListener('online', refresh)
       if (socket.connected) connect()
       else socket.connect()
-      return refresh()
+      if (!hasSnapshot) return refresh()
+      if (!running && shouldPoll(joined)) timer = setTimeout(() => refresh(true), interval)
     },
     stop() {
       stopped = true
       queued = false
       clearTimeout(timer)
       socket.off('connect', connect)
+      socket.off('disconnect', disconnected)
       socket.off('answer_checked', answerChecked)
       socket.off('execution_created', refresh)
       for (const event of events) socket.off(event, refresh)

@@ -4,6 +4,7 @@ export function createAttemptPresence({ attemptId, register, heartbeat, storage,
   const key = `geekexam:presence:${attemptId}`
   let stopped = true, timer, credentials, sequence, pending, running = false, lastAck = null
   let state = { state: 'connecting', code: '', lastAck: null }
+  let firstFailure = null
   function publish(value) { state = { ...state, ...value }; onChange(state) }
   function read() { try { return JSON.parse(storage?.getItem(key) || 'null') } catch { return null } }
   function save(value) { try { storage?.setItem(key, JSON.stringify(value)) } catch { /* Memory still works. */ } }
@@ -34,13 +35,15 @@ export function createAttemptPresence({ attemptId, register, heartbeat, storage,
       sequence = pending.sequence + 1
       pending = null
       lastAck = now()
+      firstFailure = null
       publish({ state: 'online', lastAck })
       onReady({...credentials}, result.renew_binding === true)
     } catch (error) {
       if (stopped) return
       if (error?.response?.status === 410) { publish({ state: 'finished' }); stopped = true; return }
       if (error?.response?.data?.error === 'sequence_conflict') { credentials = pending = null }
-      publish({ state: 'offline', lastAck })
+      firstFailure ??= now()
+      publish({ state: now() - (lastAck ?? firstFailure) >= 20000 ? 'offline' : 'retrying', lastAck })
     } finally {
       running = false
       if (!stopped) timer = schedule(tick, 5000)

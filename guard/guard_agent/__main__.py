@@ -11,7 +11,6 @@ import signal
 import ssl
 import sys
 import time
-import threading
 from urllib.parse import urlsplit
 import uuid
 
@@ -21,6 +20,7 @@ from .policy import fingerprint, parse_time, validate_policy
 from .rci import RciClient, RouterError
 from .transport import GuardClient, private_read, private_write
 from .browser_proof import LanProofServer
+from .batched_read import BatchedRead
 
 
 def config_read(path, *, enrolled=True):
@@ -77,12 +77,11 @@ def run(config, config_path, *, enforce=False, once=False, handover_path=None):
     rci = RciClient(config["router_url"], config.get("username", "admin"), password, timeout=4)
     aliases = {captive['interface']:captive['bridge']} if captive else None
     observer = Observer(rci, config["interfaces"], aliases=aliases)
-    observation_lock = threading.Lock()
+    @BatchedRead
     def observe():
-        with observation_lock:
-            if tunnel:
-                tunnel.verify()
-            return observer.read()
+        if tunnel:
+            tunnel.verify()
+        return observer.read()
     driver = Enforcer(config["router_url"], config.get("username", "admin"), password, timeout=4,
                       router_id=config["router_id"], interfaces=config["student_interfaces"]) if enforce else None
     if captive:

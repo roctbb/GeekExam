@@ -1,4 +1,6 @@
 from time_utils import utc_iso
+import hashlib
+import json
 import random
 import re
 from datetime import datetime, timedelta
@@ -130,16 +132,19 @@ def _topic_summary(attempt):
     return summary
 
 
-def _attempt_detail(attempt, include_check_config=False):
-    from executor_service import execution_links
+def _attempt_timing(attempt, time_limit):
     server_now = datetime.utcnow()
     time_left = None
     time_deadline_at = None
-    if attempt.test.time_limit and attempt.started_at:
-        time_deadline_at = attempt.started_at + timedelta(minutes=attempt.test.time_limit)
+    if time_limit and attempt.started_at:
+        time_deadline_at = attempt.started_at + timedelta(minutes=time_limit)
         if not attempt.finished_at:
             time_left = max(0, int((time_deadline_at - server_now).total_seconds()))
+    return dict(time_left=time_left, server_time=utc_iso(server_now), time_deadline_at=utc_iso(time_deadline_at))
 
+
+def _attempt_detail(attempt, include_check_config=False):
+    from executor_service import execution_links
     questions = []
     for q in attempt.variant.questions:
         question = {
@@ -184,9 +189,7 @@ def _attempt_detail(attempt, include_check_config=False):
         'is_checked': attempt.is_checked,
         'total_points': attempt.total_points,
         'max_points': attempt.max_points,
-        'time_left': time_left,
-        'server_time': utc_iso(server_now),
-        'time_deadline_at': utc_iso(time_deadline_at),
+        **_attempt_timing(attempt, attempt.test.time_limit),
         'questions': questions,
         'answers': [
             {
@@ -229,7 +232,7 @@ def join_test():
 
     admission = None
     if guard.requires_guard(config):
-        admission = guard.Admission.for_test(test, config, user_id, existing)
+        admission = guard.Admission.for_test(test.id, config, user_id, existing)
         if 'guard_ticket' not in data and 'proof_ids' not in data:
             return guard.start_proof(admission)
         candidate, proof_id = guard.consume_proof(admission, data.get('guard_ticket'), data.get('proof_ids'))
@@ -238,7 +241,7 @@ def join_test():
             return jsonify(error='Тест не найден или не активен'), 404
         config = db.session.get(PresenceConfig, test.id)
         existing = Attempt.query.filter_by(test_id=test.id, user_id=user_id).with_for_update().first()
-        if not guard.requires_guard(config) or guard.Admission.for_test(test, config, user_id, existing) != admission:
+        if not guard.requires_guard(config) or guard.Admission.for_test(test.id, config, user_id, existing) != admission:
             return guard.admission_error('Настройки доступа изменились. Войдите в тест ещё раз.', 409)
         if existing:
             if existing.finished_at:
@@ -307,7 +310,26 @@ def get_attempt(attempt_id):
         return jsonify({'error': 'Forbidden'}), 403
     if role not in ('teacher', 'admin') and not guard.attempt_access_allowed(attempt):
         return guard.admission_error()
-    response = jsonify(_attempt_detail(attempt, include_check_config=role in ('teacher', 'admin')))
+    revision = None
+    if role not in ('teacher', 'admin') and not attempt.finished_at:
+        config = db.session.get(PresenceConfig, attempt.test_id)
+        if config and config.strict_mode:
+            # The open editor owns its draft. Only changes to displayed test data,
+            # check results or execution links invalidate its background snapshot.
+            changed, time_limit = db.session.execute(db.select(Test.updated_at, Test.time_limit).where(Test.id == attempt.test_id)).one()
+            answers = db.session.execute(db.select(Answer.id, Answer.check_state, Answer.points, Answer.latest_execution_id,
+                db.case((Answer.check_comment.is_not(None), Answer.updated_at))).where(
+                    Answer.attempt_id == attempt.id).order_by(Answer.id))
+            fields = [attempt.id, attempt.variant_id, utc_iso(changed), config.version,
+                      [(aid, state, points, run, utc_iso(comment_time)) for aid, state, points, run, comment_time in answers]]
+            revision = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+    if revision and request.headers.get('X-Attempt-Revision') == revision:
+        response = jsonify(unchanged=True, revision=revision, **_attempt_timing(attempt, time_limit))
+    else:
+        data = _attempt_detail(attempt, include_check_config=role in ('teacher', 'admin'))
+        if revision:
+            data['revision'] = revision
+        response = jsonify(data)
     response.headers['Cache-Control'] = 'private, no-store'
     return response
 
