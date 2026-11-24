@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createDraftStorage, createAnswerDrafts } from '../src/utils/drafts.js'
+import { createDraftStorage, createAnswerDrafts, createTabAnswerDrafts } from '../src/utils/drafts.js'
 
 function memory() {
   const values = new Map()
@@ -35,4 +35,19 @@ test('unavailable or corrupt storage does not crash typing', () => {
   const backend = memory()
   backend.setItem('x', 'broken JSON')
   assert.deepEqual(createAnswerDrafts(createDraftStorage('x', () => backend)).entries(), {})
+})
+
+test('a conflicting draft survives reloading each tab independently', () => {
+  const localStorage = memory(), first = memory(), second = memory()
+  function openTab(sessionStorage) {
+    globalThis.window = { localStorage, sessionStorage }
+    return createTabAnswerDrafts('answer:1')
+  }
+  try {
+    openTab(first).set(7, 'A')
+    openTab(second).set(7, 'B')
+    assert.equal(openTab(first).entries()[7].value, 'A')
+    openTab(first).acknowledge(7, 'A')
+    assert.equal(openTab(second).entries()[7].value, 'B')
+  } finally { delete globalThis.window }
 })

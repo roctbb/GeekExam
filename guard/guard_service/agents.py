@@ -46,6 +46,9 @@ def enroll():
     token = secrets.token_urlsafe(48)
     router.token_digest = digest(token)
     router.enroll_digest = router.enroll_expires_at = None
+    if router.last_seen:
+        from .wifi_history import record
+        record(router, now(), False)
     router.boot_id, router.last_sequence, router.last_observation_digest = None, -1, None
     router.last_seen = router.observation_at = router.applied_at = router.applied_revision = None
     router.source_error, router.apply_error, router.mode = None, None, "observe"

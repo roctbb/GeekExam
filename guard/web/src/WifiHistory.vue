@@ -9,6 +9,10 @@ const format = new Intl.DateTimeFormat('ru', { day: '2-digit', month: '2-digit',
 const time = iso => format.format(new Date(iso))
 const duration = row => Math.max(0, Date.parse(row.end) - Date.parse(row.start))
 const points = computed(() => (data.value?.events || []).slice().reverse())
+const eventLabels = { online: 'Обнаружено подключение', offline: 'Обнаружено отключение', bound: 'Подтверждена привязка' }
+function position(iso) {
+  return (Date.parse(iso) - Date.parse(data.value.start)) * 100 / duration(data.value)
+}
 
 async function refresh() {
   const request = ++serial
@@ -37,6 +41,8 @@ onUnmounted(() => { serial++; clearInterval(timer) })
       <div class="track" role="img" aria-label="Состояние подключения за выбранный период. Время каждого интервала указано ниже.">
         <span v-for="row in data.segments" :key="row.start" :class="row.state"
           :style="{ flexGrow: duration(row) }" :title="`${labels[row.state]} · ${time(row.start)} — ${time(row.end)}`"></span>
+        <i v-for="(point, index) in points" :key="index" class="marker" :class="point.kind"
+          :style="{ left: position(point.at) + '%' }" :title="`${eventLabels[point.kind]} · ${time(point.at)}`"></i>
       </div>
       <div class="axis"><small>{{ time(data.start) }}</small><small>{{ time(data.end) }}</small></div>
       <ul class="intervals" aria-label="Интервалы наблюдения">
@@ -48,7 +54,7 @@ onUnmounted(() => { serial++; clearInterval(timer) })
       <template v-if="points.length">
         <h3>События из журнала до начала графика</h3>
         <ul class="intervals"><li v-for="(point, index) in points" :key="index">
-          <span>{{ point.kind === 'offline' ? 'Обнаружено отключение' : point.kind === 'online' ? 'Обнаружено подключение' : labels[point.kind] }}</span>
+          <span>{{ eventLabels[point.kind] }}</span>
           <time>{{ time(point.at) }}</time>
         </li></ul>
       </template>
@@ -61,8 +67,10 @@ onUnmounted(() => { serial++; clearInterval(timer) })
 <style scoped>
 .history header, .axis, .intervals li { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; }
 .history header { margin-bottom: 1rem; }
-.track { display: flex; height: 1rem; border-radius: .3rem; overflow: hidden; }
+.track { position: relative; display: flex; height: 1rem; border-radius: .3rem; overflow: hidden; }
 .track span { flex-basis: 0; }
+.marker { position: absolute; top: .1rem; bottom: .1rem; width: .4rem; transform: translateX(-50%); outline: 1px solid white; border-radius: 2px; }
+.bound { background: #3159a1; }
 .online { background: #318868; }
 .offline { background: #c86045; }
 .unknown { background: repeating-linear-gradient(135deg, #64748b 0 2px, #a9b4c3 2px 5px); }

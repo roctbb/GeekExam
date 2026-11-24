@@ -36,6 +36,31 @@ export function createAnswerDrafts(storage) {
       if (JSON.stringify(stored?.value) !== JSON.stringify(value)) return true
       return persistEntry(id, entries[id])
     },
-    clear() { entries = {}; return storage.clear() },
+    clear() {
+      const current = storage.read() || {}
+      for (const [id, entry] of Object.entries(entries)) {
+        if (JSON.stringify(current[id]) === JSON.stringify(entry)) delete current[id]
+      }
+      entries = {}
+      return Object.keys(current).length ? storage.write(current) : storage.clear()
+    },
+  }
+}
+
+// The shared backup survives closing the browser. The tab backup preserves
+// its own conflicted draft across reloads when another tab edits the same ID.
+export function createTabAnswerDrafts(key) {
+  const shared = createAnswerDrafts(createDraftStorage(key))
+  const tab = createAnswerDrafts(createDraftStorage(key, () => window.sessionStorage))
+  function update(method, ...args) {
+    const savedShared = shared[method](...args)
+    const savedTab = tab[method](...args)
+    return savedShared || savedTab
+  }
+  return {
+    entries: () => ({ ...shared.entries(), ...tab.entries() }),
+    set: (id, value) => update('set', id, value),
+    acknowledge: (id, value) => update('acknowledge', id, value),
+    clear: () => update('clear'),
   }
 }

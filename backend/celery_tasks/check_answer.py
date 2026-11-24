@@ -253,6 +253,9 @@ def recover_pending_answers():
             if not answer or answer.check_state not in ('checking', 'pending'):
                 db.session.rollback()
                 continue
+            if answer.check_state == 'checking' and answer.updated_at and answer.updated_at >= cutoff:
+                db.session.rollback()
+                continue
             intermediate = attempt.finished_at is None
             if intermediate and answer.check_state != 'checking':
                 db.session.rollback()

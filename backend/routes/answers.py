@@ -1,6 +1,6 @@
 import json
 from flask import Blueprint, jsonify, request, abort
-from models import db, GradeAction
+from models import db, Answer, GradeAction
 from auth import api_login_required, teacher_required, current_user_id
 from attempt_lifecycle import lock_answer, finish_if_expired
 from validation import validate_answer
@@ -64,19 +64,26 @@ def save_answer(answer_id):
     expected = data.get('value_revision')
     if 'value_revision' in data and (type(expected) is not int or expected < 0):
         return jsonify(error='Некорректная версия ответа'), 422
+    revision = answer.value_revision
     if answer.value != new_value:
-        if (answer.versioned_writes or expected is not None) and expected != answer.value_revision:
-            return jsonify(error='Ответ изменён в другой вкладке.', error_code='answer_conflict',
-                           value_revision=answer.value_revision, value=answer.value), 409
-        answer.value_revision += 1
-        answer.check_request_id = None
-        answer.check_state = 'pending'
-        answer.points = None
-        answer.check_comment = None
+        update = db.update(Answer).where(Answer.id == answer.id, Answer.value_revision == revision)
+        if expected is None:
+            update = update.where(Answer.versioned_writes.is_(False))
+        else:
+            update = update.where(Answer.value_revision == expected)
+        updated = db.session.execute(update.values(value=new_value, value_revision=revision + 1,
+            versioned_writes=expected is not None, check_request_id=None, check_state='pending',
+            points=None, check_comment=None)).rowcount
+        if not updated:
+            db.session.refresh(answer)
+            if answer.value != new_value:
+                return jsonify(error='Ответ изменён в другой вкладке.', error_code='answer_conflict',
+                               value_revision=answer.value_revision, value=answer.value), 409
+            revision = answer.value_revision
+        else:
+            revision += 1
     if expected is not None:
         answer.versioned_writes = True
-    answer.value = new_value
-    revision = answer.value_revision
     db.session.commit()
     return jsonify(status='saved', value_revision=revision)
 

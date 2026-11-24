@@ -122,7 +122,7 @@ import { useAuthStore } from '../stores/auth'
 import api from '../api'
 import { isQuestionAnswered, scoreStatus, sameAnswerValue } from '../utils/answers'
 import { createAnswerSaver } from '../utils/answerSaver'
-import { createDraftStorage, createAnswerDrafts } from '../utils/drafts'
+import { createTabAnswerDrafts } from '../utils/drafts'
 import { createLiveRefresh } from '../utils/liveRefresh'
 import { validateAnswerSize } from '../utils/answerLimits'
 import { createAttemptTimer } from '../utils/attemptTimer'
@@ -205,7 +205,7 @@ const hasRecovery = computed(() => Object.keys(recoveredDrafts.value).length > 0
 const draftWarning = ref('')
 const checkingIds = ref(new Set())
 const answerReadonly = computed(() => !!store.attempt?.finished_at || finishing.value || saveClosed.value || timeLeft.value === 0 || hasRecovery.value)
-const drafts = createAnswerDrafts(createDraftStorage(`geekexam:answers:${useAuthStore().user.id}:${route.params.id}`))
+const drafts = createTabAnswerDrafts(`geekexam:answers:${useAuthStore().user.id}:${route.params.id}`)
 let leaveUnsaved = false
 function draftStored(ok) {
   draftWarning.value = ok ? '' : 'Не удалось сохранить резервный черновик в браузере. Не закрывайте страницу, пока ответы не отправлены на сервер.'
