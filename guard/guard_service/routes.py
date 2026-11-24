@@ -207,7 +207,9 @@ def rooms_create():
 def room_detail(room_id):
     room = authorize_room(room_id)
     result = room_state(room)
-    result["devices"] = [device_state(device) for device in db.session.execute(
+    bound = set(db.session.scalars(db.select(NetworkSession.device_id).join(Device).join(Router)
+                                 .where(Router.room_id == room_id).distinct()))
+    result["devices"] = [dict(device_state(device), has_binding_history=device.id in bound) for device in db.session.execute(
         db.select(Device).join(Router).where(Router.room_id == room_id).order_by(Device.name)).scalars()]
     result["teacher_ids"] = list(db.session.execute(db.select(TeacherRoom.user_id).where(TeacherRoom.room_id == room_id)).scalars())
     student_ids = db.select(StudentRoom.user_id).where(StudentRoom.room_id == room_id)
@@ -337,6 +339,8 @@ def router_update(router_id):
     if "room_id" in data and data["room_id"] != old_room:
         room = authorize_room(data["room_id"])
         claim_router_slot(room)
+        from .wifi_history import record
+        record(router, now(), False)
         router.room_id = room.id
     if "name" in data:
         router.name = text(data["name"], 100)
@@ -465,6 +469,19 @@ def override_delete(device_id):
         audit(router.room_id, "device.override_revoked", device.id)
     db.session.commit()
     return jsonify(device_state(device, router))
+
+
+@api.get("/devices/<device_id>/wifi-history")
+@authenticated("teacher", "admin")
+def device_wifi_history(device_id):
+    from .wifi_history import history
+    device, router = device_scope(device_id)
+    if not db.session.scalar(db.select(db.exists().where(NetworkSession.device_id == device_id))):
+        raise ApiError('not_found', 404)
+    hours = request.args.get('hours', '6')
+    if hours not in ('1', '6', '24'):
+        raise ApiError('invalid_history_range')
+    return jsonify(history(device, router, int(hours)))
 
 
 @api.get("/rooms/<room_id>/audit")

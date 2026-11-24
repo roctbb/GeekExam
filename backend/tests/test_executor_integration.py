@@ -98,6 +98,23 @@ class ExecutorIntegrationTests(unittest.TestCase):
             self.assertEqual(db.session.get(Attempt, 1).total_points, 1.5)
             self.assertFalse(db.session.get(Attempt, 1).is_checked)
 
+    def test_files_are_frozen_for_each_issued_attempt(self):
+        from datetime import timedelta
+        from execution_models import ExecutionTaskFile
+        teacher = self.client(1, 'teacher')
+        before = teacher.post('/api/questions/1/files', data={'file': (io.BytesIO(b'issued'), 'issued.csv')})
+        self.assertEqual(before.status_code, 201)
+        file_id = before.json['items'][0]['id']
+        with self.app.app_context():
+            # The fixture already has an attempt. Place this file before its issue time.
+            db.session.get(ExecutionTaskFile, file_id).created_at = db.session.get(Attempt, 1).started_at - timedelta(seconds=1)
+            db.session.commit()
+        self.assertEqual(teacher.delete(f'/api/questions/1/files/{file_id}').status_code, 200)
+        self.assertEqual(teacher.post('/api/questions/1/files', data={'file': (io.BytesIO(b'new'), 'new.csv')}).status_code, 201)
+        files = teacher.get('/api/attempts/1/questions/1/files').json['items']
+        self.assertEqual([row['path'] for row in files], ['issued.csv'])
+        self.assertEqual(teacher.get(files[0]['download_url']).data, b'issued')
+
     def test_materials_keep_stable_question_identity_after_authoring_save(self):
         with self.app.app_context():
             # Exercise the pre-exam path which used to delete and recreate all questions.

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import Icon from "./Icon.vue";
+import WifiHistory from "./WifiHistory.vue";
 import ActionMenu from "./ActionMenu.vue";
 import { initializeTheme, useTheme } from "./useTheme";
 
@@ -359,6 +360,7 @@ async function changeRoom(id) {
     until: "",
   };
   journalError.value = "";
+  dialog.value = null;
   selectedId.value = id;
   currentData.value = null;
   tab.value = "students";
@@ -399,6 +401,7 @@ async function loadJournal(page = 1, refresh = false) {
 }
 function deviceActions(device) {
   return [
+    device.has_binding_history && { key: "history", label: "История Wi-Fi" },
     device.presence === "online" && {
       key: "binding",
       label: device.session_id
@@ -460,6 +463,11 @@ async function toggleRestriction() {
 async function open(kind, item) {
   error.value = "";
   enrollment.value = null;
+  if (kind === "history") {
+    form.value = { device: item };
+    dialog.value = kind;
+    return;
+  }
   if (kind === "proof") {
     try {
       form.value = {
@@ -527,7 +535,12 @@ async function save() {
     kind = dialog.value;
   await act(
     async () => {
-      if (kind === "proof") {
+      if (kind === "history") {
+    form.value = { device: item };
+    dialog.value = kind;
+    return;
+  }
+  if (kind === "proof") {
         await api(`/api/v1/routers/${f.router.id}/browser-proof`, {
           method: "PUT",
           body: JSON.stringify({
@@ -899,6 +912,7 @@ onUnmounted(() => {
                     <li v-for="device in student.devices" :key="device.id">
                       <span>{{ device.name || device.ip || 'Устройство без имени' }}</span>
                       <span class="muted">{{ profileNames[device.profile] }}</span>
+                      <button v-if="device.has_binding_history" class="text-button" @click="open('history', device)">История Wi-Fi</button>
                       <button class="text-button" @click="open('access', device)">Доступ ученика</button>
                     </li>
                   </ul>
@@ -1196,6 +1210,7 @@ onUnmounted(() => {
             override: 'Исключение устройства',
             enroll: 'Подключение агента',
             move: 'Перенос роутера',
+            history: 'История Wi-Fi',
             proof: 'Автопривязка GeekExam',
           }[dialog]
         "
@@ -1216,12 +1231,14 @@ onUnmounted(() => {
               override: "Исключение устройства",
               enroll: "Подключение агента",
               move: "Перенос роутера",
+              history: "История Wi-Fi",
               proof: "Автопривязка GeekExam",
             }[dialog]
           }}
         </h2>
         <div v-if="error" class="alert error">{{ error }}</div>
-        <form v-if="dialog !== 'enroll'" @submit.prevent="save">
+        <WifiHistory v-if="dialog === 'history'" :key="form.device.id" :device="form.device" :api="api" />
+        <form v-else-if="dialog !== 'enroll'" @submit.prevent="save">
           <template v-if="dialog === 'proof'">
             <p>{{ form.router.name }}</p>
             <label

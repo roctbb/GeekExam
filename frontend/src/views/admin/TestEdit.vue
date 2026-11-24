@@ -20,7 +20,7 @@
       <div v-if="draftWarning" class="alert alert-warning" role="alert">{{ draftWarning }}</div>
       <fieldset v-if="ready" :disabled="loading || !!recovery">
       <div v-if="hasAttempts" class="alert alert-warning py-2 small">
-        У теста уже есть прохождения. Можно редактировать существующие вопросы и варианты, но нельзя добавлять или удалять их.
+        У теста уже есть прохождения. Изменения вопросов получат ученики, которые начнут тест после сохранения. Число вопросов и вариантов зафиксировано.
       </div>
 
       <div class="card mb-4">
@@ -447,8 +447,14 @@ async function onJsonFile(event) {
   try {
     const payload = JSON.parse(await file.text())
     validateImportedPayload(payload)
+    // Imported IDs can belong to a different test. The import matches by position.
+    for (const variant of payload.variants) {
+      delete variant.id
+      for (const question of variant.questions) delete question.id
+    }
     await api.updateTest(route.params.id, payload)
-    setDraftFromPayload(payload)
+    const { data } = await api.getTest(route.params.id)
+    setDraftFromPayload(data.source_json || buildFallbackPayload(data))
     markSaved(captureDraft())
     success.value = 'JSON загружен и тест сохранён'
   } catch (e) {

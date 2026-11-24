@@ -41,4 +41,11 @@ class ExecutionTaskFile(db.Model):
     read_only = db.Column(db.Boolean, nullable=False, default=False)
     include_in_check = db.Column(db.Boolean, nullable=False, default=False)
     artifact = db.Column(db.JSON, nullable=False)
+    @classmethod
+    def for_attempt(cls, question_id, attempt):
+        return cls.query.filter(cls.question_id == question_id,
+                                db.or_(cls.created_at.is_(None), cls.created_at <= attempt.started_at),
+                                db.or_(cls.deleted_at.is_(None), cls.deleted_at > attempt.started_at))
+
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
     deleted_at = db.Column(db.DateTime, nullable=True)

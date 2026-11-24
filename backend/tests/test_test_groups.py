@@ -199,7 +199,7 @@ class TestGroupMigrationTests(unittest.TestCase):
                 # The tests/users schema is unchanged since the initial revision.
                 # Skip historical PostgreSQL-specific answer FK migrations on SQLite.
                 upgrade(directory=migrations, revision='6922f5f0bee0')
-                stamp(directory=migrations, revision='d8a15f9c3b20')
+                stamp(directory=migrations, revision='b908053c2b34')
                 with db.engine.begin() as connection:
                     connection.execute(text("INSERT INTO users (id, name, role) VALUES (1, 'Teacher', 'teacher')"))
                     connection.execute(text("INSERT INTO tests (id, title, is_active, created_by, source_json) VALUES (1, 'Existing', 1, 1, :source)"), {'source': json.dumps(PAYLOAD)})

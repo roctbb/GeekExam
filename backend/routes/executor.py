@@ -201,6 +201,15 @@ def answer_file(answer_id, file_id):
                      download_name=row.name.rsplit('/', 1)[-1], mimetype='application/octet-stream')
 
 
+def lock_current_question(question_id):
+    from models import Test, Variant
+    test_id = db.select(Variant.test_id).join(Question).where(Question.id == question_id).scalar_subquery()
+    Test.query.filter(Test.id == test_id).with_for_update().first_or_404()
+    question = db.get_or_404(Question, question_id)
+    if question.variant.archived:
+        abort(409, 'Редакция варианта изменилась. Обновите редактор.')
+
+
 @executor_bp.route('/api/questions/<int:question_id>/files', methods=['GET', 'POST'])
 @teacher_required
 def question_files(question_id):
@@ -215,6 +224,7 @@ def question_files(question_id):
             name = service.safe_path(request.form.get('path') or file.filename)
             artifact = transport.store(file.read(transport.MAX_FILE + 1))
         except ValueError as error: abort(422, str(error))
+        lock_current_question(question_id)
         if ExecutionTaskFile.query.filter_by(question_id=question_id, deleted_at=None).count() >= 100: abort(422)
         if ExecutionTaskFile.query.filter_by(question_id=question_id, name=name, deleted_at=None).first(): abort(409)
         row = ExecutionTaskFile(id=str(uuid.uuid4()), question_id=question_id, name=name, kind=kind, is_public=public,
@@ -228,6 +238,7 @@ def question_files(question_id):
 @executor_bp.delete('/api/questions/<int:question_id>/files/<file_id>')
 @teacher_required
 def remove_question_file(question_id, file_id):
+    lock_current_question(question_id)
     file = ExecutionTaskFile.query.filter_by(question_id=question_id, id=file_id, deleted_at=None).first_or_404()
     file.deleted_at = datetime.utcnow(); db.session.commit()
     return jsonify(deleted=True)
@@ -251,7 +262,7 @@ def attempt_files(attempt_id, question_id):
     teacher = current_role() in ('teacher', 'admin')
     if attempt.user_id != current_user_id() and not teacher: abort(403)
     if not teacher and not attempt_access_allowed(attempt): return admission_error()
-    query = ExecutionTaskFile.query.filter_by(question_id=question_id, deleted_at=None)
+    query = ExecutionTaskFile.for_attempt(question_id, attempt)
     if not teacher: query = query.filter_by(is_public=True)
     return jsonify(items=[dict(id=row.id, path=row.name, kind=row.kind, read_only=row.read_only,
         bytes=row.artifact['bytes'], download_url=f'/api/attempts/{attempt_id}/questions/{question_id}/files/{row.id}') for row in query.order_by(ExecutionTaskFile.name)])
@@ -267,7 +278,7 @@ def attempt_file(attempt_id, question_id, file_id):
     if question.variant_id != attempt.variant_id: abort(404)
     if attempt.user_id != current_user_id() and not teacher: abort(403)
     if not teacher and not attempt_access_allowed(attempt): return admission_error()
-    file = ExecutionTaskFile.query.filter_by(question_id=question_id, id=file_id, deleted_at=None).first_or_404()
+    file = ExecutionTaskFile.for_attempt(question_id, attempt).filter_by(id=file_id).first_or_404()
     if not file.is_public and not teacher: abort(403)
     return send_file(transport.artifact_path(file.artifact['blob_id']), as_attachment=True,
                      download_name=file.name.rsplit('/', 1)[-1], mimetype='application/octet-stream')

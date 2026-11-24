@@ -101,6 +101,15 @@ class Device(db.Model):
     __table_args__ = (db.UniqueConstraint("router_id", "mac"),)
 
 
+class WifiTransition(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    room_id = db.Column(db.String(36), db.ForeignKey("room.id"), nullable=False)
+    device_id = db.Column(db.String(36), db.ForeignKey("device.id"), nullable=False)
+    detected_at = db.Column(db.DateTime, nullable=False)
+    state = db.Column(db.String(12), nullable=False)
+    __table_args__ = (db.Index("ix_wifi_history", "room_id", "device_id", "detected_at", "id"),)
+
+
 class NetworkSession(db.Model):
     id = db.Column(db.String(36), primary_key=True, default=uid)
     device_id = db.Column(db.String(36), db.ForeignKey("device.id"), nullable=False, index=True)

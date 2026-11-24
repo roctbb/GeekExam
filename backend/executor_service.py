@@ -24,10 +24,10 @@ def safe_path(name):
     return name
 
 
-def task_files(question_id):
+def task_files(question_id, attempt):
     return [dict(name=f.name, kind=f.kind, is_public=f.is_public, read_only=f.read_only,
                  include_in_check=f.include_in_check, artifact=f.artifact)
-            for f in ExecutionTaskFile.query.filter_by(question_id=question_id, deleted_at=None).order_by(ExecutionTaskFile.id)]
+            for f in ExecutionTaskFile.for_attempt(question_id, attempt).order_by(ExecutionTaskFile.id)]
 
 
 def make_snapshot(run_id, submission_id, answer, question, attempt):
@@ -67,7 +67,7 @@ def make_snapshot(run_id, submission_id, answer, question, attempt):
                 if not isinstance(file.get('content'), str): raise ValueError('Invalid editor file')
                 files.append(dict(name=safe_path(file.get('path')), artifact=transport.inline(file['content'])))
         if not files: raise ValueError('Solution has no files')
-    attachments = task_files(question.id)
+    attachments = task_files(question.id, attempt)
     for file in attachments:
         if file['kind'] != 'starter' or not file['read_only']: continue
         existing = next((f for f in files if f['name'] == file['name']), None)

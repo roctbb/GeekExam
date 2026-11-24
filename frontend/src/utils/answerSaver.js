@@ -57,6 +57,14 @@ export function createAnswerSaver(save, onChange = () => {}, delay = 750, maxWai
       // Include in-flight writes and retain failed values for retry.
       await Promise.all([...entries.keys()].map(drain))
     },
+    discard(id) {
+      const entry = entries.get(id)
+      if (!entry) return
+      clearTimeout(entry.timer)
+      clearTimeout(entry.maxTimer)
+      entries.delete(id)
+      notify()
+    },
     hasPending(id) {
       const values = id === undefined ? [...entries.values()] : [entries.get(id)].filter(Boolean)
       return values.some(e => e.savedVersion < e.version)

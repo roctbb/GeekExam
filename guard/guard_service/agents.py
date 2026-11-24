@@ -189,7 +189,10 @@ def sync():
                                   last_confirmed=last_confirmed,batch=f"{boot_id}:{sequence}",
                                   batch_departed=departed,batch_total=associated)
                 changed = True
-    router.last_seen, router.observation_at = now(), observed_at
+    from .wifi_history import record
+    detected = now()
+    record(router, detected, new_error is None)
+    router.last_seen, router.observation_at = detected, observed_at
     router.source_error = new_error
     router.model = text(data.get("model", router.model), 120, True)
     router.firmware = text(data.get("firmware", router.firmware), 80, True)

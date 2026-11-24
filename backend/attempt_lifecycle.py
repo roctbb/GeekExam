@@ -44,6 +44,22 @@ def mark_locked_attempt_finished(attempt, now=None):
     attempt.is_checked = False
     attempt.total_points = None
     finish_monitoring(attempt)
+    from executor_service import submit
+    from uuid import uuid4
+    # The submission, its immutable task and the grading intent commit together.
+    for answer in attempt.answers:
+        if answer.check_state not in ('pending', 'checking'):
+            continue
+        q = answer.question
+        if q.check_type in ('docker', 'ai') and answer.value is not None:
+            try:
+                with db.session.begin_nested():
+                    submit(answer.id, answer.value, q.check_config, q.body, q.check_type, q.max_points, commit=False)
+            except (ValueError, KeyError, TypeError):
+                # The worker records a diagnostic for malformed legacy submissions.
+                continue
+        elif q.check_type != 'manual' and not answer.check_request_id:
+            answer.check_request_id = str(uuid4())
     return True
 
 
@@ -51,18 +67,18 @@ def publish_attempt_finished(attempt_id, finished_at):
     from socket_events import publish_attempt_change
     publish_attempt_change(db.session.get(Attempt, attempt_id))
     from manage import socketio
-    socketio.emit('attempt_finished', {'attempt_id': attempt_id, 'finished_at': utc_iso(finished_at)},
-                  room=f'attempt_{attempt_id}')
-    # Freeze async questions before returning from Finish. No network execution happens here.
-    from executor_service import submit
-    for answer in Answer.query.filter_by(attempt_id=attempt_id).all():
-        if answer.question.check_type not in ('docker', 'ai') or answer.value is None or answer.check_state not in ('pending', 'checking'): continue
-        try:
-            submit(answer.id, answer.value, answer.question.check_config, answer.question.body, answer.question.check_type, answer.question.max_points)
-        except (ValueError, KeyError, TypeError):
-            db.session.rollback()  # The ordinary checker task records the diagnostic.
-    from celery_tasks.check_answer import check_attempt_answers
-    check_attempt_answers.delay(attempt_id)
+    try:
+        socketio.emit('attempt_finished', {'attempt_id': attempt_id, 'finished_at': utc_iso(finished_at)},
+                      room=f'attempt_{attempt_id}')
+    except Exception:
+        from flask import current_app
+        current_app.logger.warning('Attempt finish notification deferred for %s', attempt_id)
+    from executor_service import publish_created
+    for run_id in db.session.scalars(db.select(Answer.latest_execution_id).where(
+            Answer.attempt_id == attempt_id, Answer.latest_execution_id.is_not(None), Answer.check_state == 'checking')):
+        publish_created(run_id)
+    from celery_tasks.check_answer import check_attempt_answers, enqueue
+    enqueue(check_attempt_answers, attempt_id)
 
 
 def finish_locked_attempt(attempt, now=None):

@@ -1,6 +1,8 @@
 from time_utils import utc_iso
 import json
 from datetime import datetime
+from uuid import uuid4
+from execution_models import ExecutionTaskFile
 from flask import Blueprint, jsonify, request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
@@ -108,7 +110,7 @@ def _parse_and_create_test(data, test=None):
 
     if test is None:
         test = Test(created_by=current_user_id())
-    old_variants = list(test.variants)
+    old_variants = list(test.current_variants)
     used_variants = set()
 
     test.title = data['title']
@@ -149,7 +151,7 @@ def _parse_and_create_test(data, test=None):
 def _update_existing_test_payload(data, test):
     validate_test_payload(data)
     variants_data = data.get('variants', [])
-    variants = list(test.variants)
+    variants = list(test.current_variants)
     if len(variants_data) != len(variants):
         raise ValueError('После начала прохождения нельзя добавлять или удалять варианты')
 
@@ -159,24 +161,43 @@ def _update_existing_test_payload(data, test):
         if len(questions_data) != len(questions):
             raise ValueError('После начала прохождения нельзя добавлять или удалять вопросы')
 
-        variant.title = vdata.get('title', variant.title)
+        if vdata.get('id', variant.id) != variant.id:
+            raise ValueError('Вариант изменился. Обновите редактор.')
+        fields = []
         for question, qdata in zip(questions, questions_data):
-            question.type = qdata['type']
-            question.title = qdata['title']
-            question.body = qdata.get('body')
-            question.max_points = qdata['max_points']
-            question.check_type = qdata['check_type']
-            question.check_config = qdata.get('check_config')
-            question.ui_config = qdata.get('ui_config')
-            question.allow_intermediate_check = qdata.get('allow_intermediate_check', False)
+            if qdata.get('id', question.id) != question.id:
+                raise ValueError('Вопрос изменился. Обновите редактор.')
+            fields.append(dict(type=qdata['type'], title=qdata['title'], body=qdata.get('body'),
+                               max_points=qdata['max_points'], check_type=qdata['check_type'],
+                               check_config=qdata.get('check_config'), ui_config=qdata.get('ui_config'),
+                               allow_intermediate_check=qdata.get('allow_intermediate_check', False)))
+        title = vdata.get('title', variant.title)
+        changed = title != variant.title or any(getattr(q, key) != value for q, values in zip(questions, fields)
+                                                for key, value in values.items())
+        if not changed:
+            continue
+        if db.session.scalar(db.select(db.exists().where(Attempt.variant_id == variant.id))):
+            variant.archived = True
+            successor = Variant(test=test, order=variant.order, title=title, revision=variant.revision + 1)
+            db.session.add(successor)
+            for issued, values in zip(questions, fields):
+                question = Question(variant=successor, order=issued.order, **values)
+                db.session.add(question)
+                db.session.flush()
+                for file in ExecutionTaskFile.query.filter_by(question_id=issued.id, deleted_at=None):
+                    db.session.add(ExecutionTaskFile(id=str(uuid4()), question_id=question.id, name=file.name,
+                        kind=file.kind, is_public=file.is_public, read_only=file.read_only,
+                        include_in_check=file.include_in_check, artifact=file.artifact))
+        else:
+            variant.title = title
+            for question, values in zip(questions, fields):
+                for key, value in values.items():
+                    setattr(question, key, value)
 
     test.title = data['title']
     test.description = data.get('description')
     test.time_limit = data.get('time_limit')
     test.source_json = json.dumps(data, ensure_ascii=False)
-
-    for attempt in test.attempts:
-        attempt.max_points = sum(q.max_points for q in attempt.variant.questions)
 
     return test
 
@@ -203,7 +224,7 @@ def _current_test_payload(test):
                     for q in v.questions
                 ],
             }
-            for v in test.variants
+            for v in test.current_variants
         ],
     }
 
@@ -219,7 +240,7 @@ def _test_to_dict(test, include_variants=False):
         'created_by': test.created_by,
         'group_id': test.group_id,
         'created_at': utc_iso(test.created_at),
-        'variant_count': len(test.variants),
+        'variant_count': len(test.current_variants),
         'attempt_count': len(test.attempts),
     }
     if include_variants:
@@ -232,7 +253,7 @@ def _test_to_dict(test, include_variants=False):
 
         # Stable identities keep uploaded materials attached across authoring saves.
         if source_json:
-            for variant, payload in zip(test.variants, source_json.get('variants', [])):
+            for variant, payload in zip(test.current_variants, source_json.get('variants', [])):
                 payload['id'] = variant.id
                 for question, qdata in zip(variant.questions, payload.get('questions', [])): qdata['id'] = question.id
         d['source_json'] = source_json
@@ -256,7 +277,7 @@ def _test_to_dict(test, include_variants=False):
                     for q in v.questions
                 ],
             }
-            for v in test.variants
+            for v in test.current_variants
         ]
     return d
 

@@ -1,5 +1,7 @@
 """Require a current LAN proof before admitting a browser to a Guard-protected test."""
+from contextlib import contextmanager
 from dataclasses import dataclass
+from time import monotonic
 from uuid import uuid4
 
 from flask import abort, current_app, g, jsonify, request, session
@@ -199,6 +201,33 @@ def confirmed_evidence(candidate, user_id):
     return None
 
 
+@contextmanager
+def confirmed_course_access(admission, candidate):
+    """The consumed Guard proof owns a short lease until Exam commits the binding."""
+    if not admission.strict:
+        yield
+        return
+    handle = candidate['restriction_id']
+    db.session.rollback()
+    start = monotonic()
+    try:
+        try:
+            course_access.confirm(handle, admission.user_id)
+        except course_access.CourseAccessUnavailable as error:
+            current_app.logger.warning('Course material restriction failed: %s', error)
+            abort(admission_error('CodingProjects не подтвердил ограничение доступа к материалам. Попробуйте войти ещё раз.', 503))
+        finally:
+            g.course_confirm_ms = round((monotonic() - start) * 1000)
+        yield
+    finally:
+        # Stop/config changes and failed inserts can win while the HTTP call
+        # runs. Release only an unclaimed lease after dropping database locks.
+        db.session.rollback()
+        if not course_access.active_bindings([handle]):
+            from attempt_lifecycle import release_restrictions
+            release_restrictions([handle])
+
+
 def record_binding(attempt, admission, candidate, proof_id, *, client_code=None):
     evidence = confirmed_evidence(candidate, admission.user_id)
     if not evidence:
@@ -208,16 +237,6 @@ def record_binding(attempt, admission, candidate, proof_id, *, client_code=None)
     if admission.strict:
         if state.guard_device_id and (state.guard_device_id, state.guard_router_id) != (candidate['device_id'], candidate['router_id']):
             abort(_guard_error(guard_client.GuardUnavailable('different_device')))
-        try:
-            course_access.confirm(candidate['restriction_id'], admission.user_id)
-        except course_access.CourseAccessUnavailable as error:
-            if not admission.restriction_id:
-                # The LAN proof was consumed, but this new attempt will roll back.
-                from attempt_lifecycle import release_restrictions
-                db.session.rollback()
-                release_restrictions([candidate['restriction_id']])
-            current_app.logger.warning('Course material restriction failed: %s', error)
-            abort(admission_error('CodingProjects не подтвердил ограничение доступа к материалам. Попробуйте войти ещё раз.', 503))
         state.restriction_id = candidate['restriction_id']
     confirmed_at = presence.now()
     if state.guard_session_id == candidate['session_id']:
@@ -277,18 +296,19 @@ def verify_request_proof():
     candidate, proof_id = consume_proof(admission, ticket, request.headers.get('X-Guard-Proofs', '').split(','), operation=operation)
     if candidate['session_id'] != previous_session:
         # A fresh Wi-Fi login on the original device may rotate its network session.
-        attempt = db.session.scalar(db.select(Attempt).where(Attempt.id == operation[2]).with_for_update())
-        if not attempt or attempt.finished_at:
-            abort(admission_error())
-        config = db.session.get(PresenceConfig, attempt.test_id)
-        if not requires_guard(config) or Admission.for_test(attempt.test_id, config, attempt.user_id, attempt) != admission:
-            abort(admission_error())
-        state = db.session.get(AttemptPresence, attempt.id)
-        if state.guard_session_id == previous_session:
-            client_id = state.bound_client_id
-            record_binding(attempt, admission, candidate, proof_id)
-            state.bound_client_id = client_id
-        elif state.guard_session_id != candidate['session_id']:
-            abort(admission_error())
-        db.session.commit()
+        with confirmed_course_access(admission, candidate):
+            attempt = db.session.scalar(db.select(Attempt).where(Attempt.id == operation[2]).with_for_update())
+            if not attempt or attempt.finished_at:
+                abort(admission_error())
+            config = db.session.get(PresenceConfig, attempt.test_id)
+            if not requires_guard(config) or Admission.for_test(attempt.test_id, config, attempt.user_id, attempt) != admission:
+                abort(admission_error())
+            state = db.session.get(AttemptPresence, attempt.id)
+            if state.guard_session_id == previous_session:
+                client_id = state.bound_client_id
+                record_binding(attempt, admission, candidate, proof_id)
+                state.bound_client_id = client_id
+            elif state.guard_session_id != candidate['session_id']:
+                abort(admission_error())
+            db.session.commit()
     g.guard_request = admission, operation

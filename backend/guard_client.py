@@ -2,6 +2,8 @@
 from datetime import datetime,timezone
 from urllib.parse import urlsplit
 import jwt
+from time import monotonic
+from flask import g, has_request_context
 import requests
 import config
 
@@ -22,6 +24,7 @@ def call(path,actor_id,**payload):
         raise GuardUnavailable('invalid_guard_origin')
     now=int(datetime.now(timezone.utc).timestamp())
     token=jwt.encode({'sub':'geekexam','aud':'guard:exams','iat':now,'exp':now+30},config.GUARD_SERVICE_SECRET,algorithm='HS256')
+    start = monotonic()
     try:
         response=requests.post(config.GUARD_URL.rstrip('/')+'/api/v1/internal/exams/network/'+path,
             json=({'actor_id':actor_id,**payload} if actor_id is not None else payload),headers={'Authorization':'Bearer '+token},timeout=(3,5),allow_redirects=False)
@@ -45,6 +48,10 @@ def call(path,actor_id,**payload):
         if not isinstance(data,dict):raise ValueError()
         return data
     except (requests.RequestException,ValueError):raise GuardUnavailable('guard_unavailable') from None
+    finally:
+        if has_request_context() and path in ('proofs/start', 'proofs/consume'):
+            name = 'guard_' + path.rsplit('/', 1)[1]
+            setattr(g, name, getattr(g, name, 0) + round((monotonic() - start) * 1000))
 
 
 def sync_restrictions(*, renew=(), release=()):

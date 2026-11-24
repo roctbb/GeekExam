@@ -93,6 +93,13 @@
           </div>
         </div>
 
+        <details v-if="answer(q.id)?.grade_history?.length" class="small mb-2">
+          <summary>История оценивания</summary>
+          <ul><li v-for="(item, i) in answer(q.id).grade_history" :key="i">
+            {{ new Date(item.at).toLocaleString('ru') }} · {{ item.teacher }} ·
+            {{ item.action === 'recheck' ? 'Назначена перепроверка' : `${item.previous_points ?? '—'} → ${item.points} б.` }}
+          </li></ul>
+        </details>
         <!-- Grade form (manual questions, or auto-checked for teacher override) -->
         <div v-if="attempt.finished_at && (q.check_type === 'manual' || answer(q.id)?.check_state === 'checked')" class="row g-2 align-items-center">
           <div class="col-auto"><input :disabled="gradeFeedback[q.id]?.state === 'saving'" @input="delete gradeFeedback[q.id]" aria-label="Баллы" type="number" class="form-control form-control-sm" style="width:80px" :min="0" :max="q.max_points" :step="q.check_config?.score_step || 1" v-model.number="grades[q.id].points" /></div>

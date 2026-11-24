@@ -2,10 +2,29 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from datetime import datetime
+from datetime import datetime, timedelta
+from uuid import uuid4
+import logging
 from copy import deepcopy
 from celery_app import celery
 from checkers.scoring import valid_points
+
+
+logger = logging.getLogger(__name__)
+
+
+def request_local_check(answer):
+    answer.check_request_id = str(uuid4())
+    answer.check_state = 'checking'
+    return answer.check_request_id
+
+
+def enqueue(task, *args, **kwargs):
+    # Both intermediate requests and finished attempts are committed first.
+    try:
+        task.delay(*args, **kwargs)
+    except Exception:
+        logger.exception('Grading dispatch deferred for %s', task.name)
 
 
 def _get_app():
@@ -84,7 +103,7 @@ def _finalize_attempt_if_done(attempt_id, force_recalculate=False):
         _finalize_attempt_if_done_inner(attempt_id, force_recalculate)
 
 
-def _complete_check(answer_id, checked_value, points, comment, error=False):
+def _complete_check(answer_id, checked_value, points, comment, error=False, request_id=None):
     """Apply a result to its saved answer version and current attempt state."""
     from models import db
     from attempt_lifecycle import lock_answer
@@ -93,9 +112,11 @@ def _complete_check(answer_id, checked_value, points, comment, error=False):
 
     answer, attempt = lock_answer(answer_id)
     if (not answer or not attempt or answer.check_state != 'checking'
+            or answer.check_request_id != request_id
             or answer_fingerprint(answer.value) != answer_fingerprint(checked_value)):
         db.session.rollback()
         return
+    answer.check_request_id = None
     finished = attempt.finished_at is not None
     comment = _strip_nul_chars(comment)
     if finished:
@@ -124,7 +145,7 @@ def _complete_check(answer_id, checked_value, points, comment, error=False):
 
 
 @celery.task
-def check_single_answer(answer_id, intermediate=False):
+def check_single_answer(answer_id, intermediate=False, request_id=None):
     with _get_app().app_context():
         from models import db
         from attempt_lifecycle import lock_answer
@@ -133,6 +154,10 @@ def check_single_answer(answer_id, intermediate=False):
 
         answer, attempt = lock_answer(answer_id)
         if not answer or not attempt:
+            return
+        if answer.check_state not in ('pending', 'checking'):
+            return
+        if request_id is not None and request_id != answer.check_request_id:
             return
         question = answer.question
         check_type = question.check_type
@@ -159,9 +184,11 @@ def check_single_answer(answer_id, intermediate=False):
                     db.session.rollback();return  # Durable native outbox/results remain authoritative.
                 answer.check_state = 'checking'
                 db.session.commit()
-                _complete_check(answer_id, checked_value, None, str(error), error=True)
+                _complete_check(answer_id, checked_value, None, str(error), error=True, request_id=answer.check_request_id)
                 return
+        request_id = answer.check_request_id or request_local_check(answer)
         answer.check_state = 'checking'
+        answer.updated_at = datetime.utcnow()
         answer.points = None
         answer.check_comment = None
         db.session.commit()
@@ -178,9 +205,9 @@ def check_single_answer(answer_id, intermediate=False):
                     raise ValueError('Проверяющая программа вернула недопустимый комментарий')
         except Exception as e:
             db.session.rollback()
-            _complete_check(answer_id, checked_value, None, str(e), error=True)
+            _complete_check(answer_id, checked_value, None, str(e), error=True, request_id=request_id)
             return
-        _complete_check(answer_id, checked_value, points, comment)
+        _complete_check(answer_id, checked_value, points, comment, request_id=request_id)
 
 
 @celery.task
@@ -198,40 +225,52 @@ def check_attempt_answers(attempt_id):
                 continue
             answer.points = None
             answer.check_comment = None
-            to_check.append(answer.id)
+            to_check.append((answer.id, answer.check_request_id))
         db.session.commit()
-        for answer_id in to_check:
-            check_single_answer.delay(answer_id)
+        for answer_id, token in to_check:
+            enqueue(check_single_answer, answer_id, request_id=token)
         _finalize_attempt_if_done_inner(attempt_id)
 
 
 @celery.task
 def recover_pending_answers():
-    """Requeue pending answers; native execution outboxes recover in-flight checks."""
-    try:
-        with _get_app().app_context():
-            from models import db, Answer, Attempt
-            stuck = (
-                Answer.query
-                .join(Attempt)
-                .filter(
-                    Attempt.finished_at.isnot(None),
-                    Answer.check_state == 'pending',
-                )
-                .all()
-            )
-            count = 0
-            to_queue = []
-            for answer in stuck:
-                if answer.question.check_type != 'manual':
-                    to_queue.append(answer.id)
-                    count += 1
-            # No state change needed — already 'pending'.
-            for answer_id in to_queue:
-                check_single_answer.delay(answer_id)
-            print(f'[recover] Re-queued {count} stuck answers')
-    except Exception as e:
-        print(f'[recover] Skipped: {e}')
+    """Replay outstanding work, including legacy rows written before request IDs."""
+    from models import db, Answer, Attempt, Question
+    from attempt_lifecycle import lock_answer
+    with _get_app().app_context():
+        native = ('manual', 'docker', 'ai')
+        # A recent checking row may still have a worker. Completion checks the
+        # token under the answer lock, so a delayed delivery cannot undo a grade.
+        cutoff = datetime.utcnow() - timedelta(minutes=2)
+        ids = db.session.scalars(db.select(Answer.id).join(Attempt).join(Question, Answer.question_id == Question.id)
+            .where(Question.check_type != 'manual', db.or_(
+                db.and_(Attempt.finished_at.is_not(None), Answer.check_state == 'pending'),
+                db.and_(Answer.check_state == 'checking', Answer.updated_at < cutoff,
+                        db.or_(Question.check_type.not_in(native), Answer.latest_execution_id.is_(None)))))).all()
+        db.session.rollback()
+        for answer_id in ids:
+            answer, attempt = lock_answer(answer_id)
+            if not answer or answer.check_state not in ('checking', 'pending'):
+                db.session.rollback()
+                continue
+            intermediate = attempt.finished_at is None
+            if intermediate and answer.check_state != 'checking':
+                db.session.rollback()
+                continue
+            token = None
+            if answer.question.check_type not in native:
+                token = answer.check_request_id or request_local_check(answer)
+            elif answer.latest_execution_id and answer.check_state == 'checking':
+                db.session.rollback()
+                continue
+            answer.updated_at = datetime.utcnow()
+            db.session.commit()
+            enqueue(check_single_answer, answer_id, intermediate=intermediate, request_id=token)
+        # Also repair the commit window between a final grade and its total.
+        ready = db.session.scalars(db.select(Attempt.id).where(Attempt.finished_at.is_not(None),
+            Attempt.is_checked.is_(False), ~Attempt.answers.any(Answer.check_state.in_(('pending', 'checking'))))).all()
+        for attempt_id in ready:
+            _finalize_attempt_if_done_inner(attempt_id)
 
 
 @celery.task

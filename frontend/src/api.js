@@ -75,7 +75,7 @@ export default {
   myAttempts: () => api.get('/my-attempts'),
   myAttemptResults: (id) => api.get(`/my-attempts/${id}/results`),
   // Answers
-  saveAnswer: (id, value) => api.put(`/answers/${id}`, { value }),
+  saveAnswer: (id, value, revision) => api.put(`/answers/${id}`, { value, value_revision: revision }),
   checkAnswer: (id) => api.post(`/answers/${id}/check`),
   recheckAnswer: (id) => api.post(`/answers/${id}/recheck`),
   gradeAnswer: (id, points, comment) => api.put(`/answers/${id}/grade`, { points, comment }),

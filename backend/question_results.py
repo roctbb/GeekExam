@@ -29,7 +29,7 @@ def _graded_answers(test_id):
 def question_results(test_id):
     rows = db.session.query(
         Question.id.label('question_id'), Question.title, Question.order,
-        Variant.id.label('variant_id'), Variant.title.label('variant_title'),
+        Variant.id.label('variant_id'), Variant.title.label('variant_title'), Variant.revision, Variant.archived,
     ).join(Variant, Variant.id == Question.variant_id).filter(
         Variant.test_id == test_id,
     ).order_by(Variant.order, Variant.id, Question.order, Question.id).all()
@@ -68,13 +68,14 @@ def question_results(test_id):
     by_order = {}
     for row in rows:
         outcome = counts[row.question_id]
+        variant_title = (f"{row.variant_title} · ред. {row.revision}" if row.archived or row.revision > 1 else row.variant_title)
         if outcome['graded_count']:
             summary.append(dict(question_id=row.question_id, title=row.title, order=row.order,
-                                variant_title=row.variant_title, graded_count=outcome['graded_count'],
+                                variant_title=variant_title, graded_count=outcome['graded_count'],
                                 below_max_count=outcome['below_max_count']))
         group = by_order.setdefault(row.order, {'order': row.order, 'title': row.title, 'variants': []})
         group['variants'].append(dict(
-            question_id=row.question_id, title=row.title, variant_id=row.variant_id, variant_title=row.variant_title,
+            question_id=row.question_id, title=row.title, variant_id=row.variant_id, variant_title=variant_title,
             correct_count=outcome['correct_count'], incorrect_count=outcome['incorrect_count'],
             skipped_count=outcome['skipped_count'], ungraded_count=outcome['ungraded_count'],
         ))

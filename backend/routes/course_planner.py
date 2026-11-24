@@ -64,7 +64,7 @@ def manifest():
 def cards(rows):
     ids = [row.id for row in rows]
     variant_points = db.session.query(Variant.test_id.label('test_id'), func.sum(Question.max_points).label('points'))\
-        .join(Question, Question.variant_id == Variant.id).filter(Variant.test_id.in_(ids)).group_by(Variant.id, Variant.test_id).subquery()
+        .join(Question, Question.variant_id == Variant.id).filter(Variant.test_id.in_(ids), Variant.archived.is_(False)).group_by(Variant.id, Variant.test_id).subquery()
     maxima = dict(db.session.query(variant_points.c.test_id, func.max(variant_points.c.points)).group_by(variant_points.c.test_id).all()) if ids else {}
     result = []
     for row in rows:

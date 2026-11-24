@@ -112,6 +112,87 @@ class PlatformRegressionTests(unittest.TestCase):
         token=jwt.encode(dict(iss='geekexecutor',aud='geekexam',purpose='execution-result',iat=now,exp=now+60,body_sha256=hashlib.sha256(raw).hexdigest()),self.secret,algorithm='HS256')
         return self.app.test_client().post(path,data=raw,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
 
+    def test_issued_variant_and_grade_survive_authoring_and_recheck(self):
+        self.finish()
+        check_single_answer.run(1)
+        teacher = self.login(1, 'teacher')
+        payload = teacher.get('/api/tests/1').json
+        question = payload['variants'][0]['questions'][0]
+        question.update(max_points=5, check_config={'answer': 'changed'}, body='New edition')
+        self.assertEqual(teacher.put('/api/tests/1', json=payload).status_code, 200)
+        results = self.client.get('/api/my-attempts/1/results').json
+        self.assertEqual((results['total_points'], results['max_points']), (10, 10))
+        self.assertEqual(results['questions'][0]['check_config']['answer'], 'reference')
+        self.assertEqual(teacher.post('/api/attempts/1/recheck').status_code, 200)
+        check_single_answer.run(*self.enqueue_answer.call_args.args, **self.enqueue_answer.call_args.kwargs)
+        self.assertEqual(self.state().total_points, 10)
+        history = teacher.get('/api/attempts/1').json['answers'][0]['grade_history']
+        self.assertEqual((history[0]['action'], history[0]['teacher']), ('recheck', 'Teacher'))
+        self.assertNotIn('grade_history', self.client.get('/api/my-attempts/1/results').json['answers'][0])
+        other = self.login(3)
+        joined = other.post('/api/join', json={'code': 'TEST'}).json
+        updated = other.get(f"/api/attempts/{joined['attempt_id']}").json
+        self.assertEqual((updated['max_points'], updated['questions'][0]['body']), (5, 'New edition'))
+
+    @unittest.skipUnless(TEST_DATABASE_URL.startswith('postgresql'), 'Requires PostgreSQL row locks')
+    def test_teacher_can_stop_while_strict_course_confirmation_is_waiting(self):
+        start, resume = Event(), Event()
+        with self.app.app_context():
+            db.session.add(PresenceConfig(test_id=1, require_guard=True, strict_mode=True,
+                                          guard_room_id='room', configured_by=1))
+            db.session.commit()
+        student = self.login(3)
+        teacher = self.login(1, 'teacher')
+        stamp = utc_iso(datetime.utcnow())
+        proof = dict(user_id=3, authorized=True, method='browser_lan_proof', session_id='s',
+                     device_id='d', router_id='r', restriction_id='lease', proved_at=stamp, last_confirmed_at=stamp)
+        def confirm(*args):
+            start.set()
+            assert resume.wait(5)
+        with patch('guard_client.call', return_value={'state': 'ready', 'items': [
+                {'id': 'p', 'url': 'https://lan.test/', 'token': 't'}]}):
+            ticket = student.post('/api/join', json={'code': 'TEST'}).json['guard_proof']['ticket']
+        with patch('course_access.confirm', side_effect=confirm), patch('guard_client.call', return_value=proof), \
+                patch('course_access.release') as release, ThreadPoolExecutor(2) as pool:
+            entering = pool.submit(student.post, '/api/join', json={'code': 'TEST', 'guard_ticket': ticket, 'proof_ids': ['p']})
+            try:
+                self.assertTrue(start.wait(5))
+                self.assertEqual(pool.submit(teacher.post, '/api/tests/1/deactivate').result(timeout=2).status_code, 200)
+            finally:
+                resume.set()
+            self.assertEqual(entering.result(timeout=5).status_code, 404)
+            release.assert_any_call(['lease'])
+        with self.app.app_context():
+            self.assertIsNone(Attempt.query.filter_by(user_id=3).first())
+
+    def test_stale_tab_and_retry_cannot_overwrite_saved_text(self):
+        other = self.login()
+        old = other.get('/api/attempts/1').json['answers'][0]['value_revision']
+        payload = dict(value={'text': 'first'}, value_revision=old)
+        url = '/api/answers/1'
+        saved = self.client.put(url, json=payload).json
+        self.assertEqual(self.client.put(url, json=payload).json, saved)
+        stale = other.put(url, json=dict(value={'text': 'stale'}, value_revision=old))
+        self.assertEqual((stale.status_code, stale.json['value']), (409, {'text': 'first'}))
+        self.assertEqual(other.put(url, json=dict(value={'text': 'old client'})).status_code, 409)
+        self.assertEqual(other.put(url, json=dict(value={'text': 'chosen'}, value_revision=saved['value_revision'])).status_code, 200)
+
+    def test_grading_resumes_after_broker_outage_and_ignores_late_duplicate(self):
+        from celery_tasks.check_answer import recover_pending_answers
+        self.enqueue_answer.side_effect = OSError('broker unavailable')
+        self.enqueue_attempt.side_effect = OSError('broker unavailable')
+        self.assertEqual(self.client.post('/api/answers/1/check').status_code, 200)
+        self.finish()
+        self.change(answer={'updated_at': datetime.utcnow() - timedelta(minutes=3)})
+        self.enqueue_answer.side_effect = None
+        recover_pending_answers.run()
+        args, kwargs = self.enqueue_answer.call_args
+        check_single_answer.run(*args, **kwargs)
+        self.assertEqual(self.state().total_points, 10)
+        self.login(1, 'teacher').put('/api/answers/1/grade', json={'points': 7})
+        check_single_answer.run(*args, **kwargs)
+        self.assertEqual(self.state().total_points, 7)
+
     def test_references_require_finished_owned_attempt(self):
         response = self.client.get('/api/my-attempts/1/results')
         self.assertEqual(response.status_code, 422)

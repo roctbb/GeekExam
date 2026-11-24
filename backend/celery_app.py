@@ -27,6 +27,7 @@ celery.conf.update(
         'collect-presence': {'task': 'celery_tasks.presence.collect', 'schedule': 5.0},
         'prune-presence-samples': {'task': 'celery_tasks.presence.prune', 'schedule': 86400.0},
         'recover-execution-outbox': {'task': 'celery_tasks.execution.recover_executions', 'schedule': 60.0},
+        'recover-grading-requests': {'task': 'celery_tasks.check_answer.recover_pending_answers', 'schedule': 60.0},
         'finish-expired-attempts': {
             'task': 'celery_tasks.check_answer.finish_expired_attempts',
             'schedule': 60.0,

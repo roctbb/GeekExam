@@ -94,3 +94,24 @@ def test_rejected_address_probe_cannot_reuse_old_ip_or_invalidate_other_stations
     driver.api=Mock(side_effect=RouterError('network_error'));driver.probed={}
     with pytest.raises(RouterError,match='network_error'):
         driver.address_for('02:00:00:00:00:99','Bridge1')
+
+
+def test_incomplete_sample_preserves_native_lease_without_renewal_and_honors_revocation():
+    driver, commands = driver_with_session()
+    mac = '02:00:00:00:00:01'
+    device = dict(mac=mac, ip='10.1.30.2', epoch='current', choices=[
+        dict(profile='full', when='always', expires_at=None, requires_session=True)])
+    policy = dict(manual_restriction=False, restrictions=[], resources=[{'ip':'195.133.49.12','port':443}], devices=[device])
+    driver.apply(policy, None, datetime.now(timezone.utc), session_grants=False)
+    assert commands == []
+    assert driver.traffic_acl.apply_traffic.call_args.args[1] == []
+    driver.radius.retain.assert_called_once_with(set())
+    driver.radius.grant.assert_not_called()
+    assert driver.sessions()[0]['session-id'] == 'same-native-session'
+    device['choices'] = []
+    driver.apply(policy, None, datetime.now(timezone.utc), session_grants=False)
+    assert driver.sessions() == []
+
+    driver, commands = driver_with_session()
+    driver.apply(policy, [], datetime.now(timezone.utc))
+    assert driver.sessions() == []

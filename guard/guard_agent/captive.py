@@ -174,7 +174,9 @@ class CaptiveEnforcer(RciClient):
         restricted = policy['manual_restriction'] or any(not x['expires_at'] or parse_time(x['expires_at']) > now for x in policy['restrictions'])
         devices = {x['mac']:x for x in policy['devices']}
         wanted,full_addresses = {},[]
-        for observed in observations:
+        # None denotes a failed observation. A complete empty list means the
+        # classroom is empty and its authorizations must be removed.
+        for observed in observations or ():
             if observed['interface'] != self.bridge or not observed['ip']:
                 continue
             if ipaddress.IPv4Address(observed['ip']) not in network:
@@ -192,7 +194,19 @@ class CaptiveEnforcer(RciClient):
                                        guard_https=self.guard_https)
         self.radius.retain({(x['mac'],x['ip'],x['epoch']) for x in wanted.values()})
         current = {x['mac'].lower():x for x in self.sessions()}
-        for mac in current.keys()-wanted.keys():
+        retained = set(wanted)
+        if observations is None:
+            # Keep only this agent's previously granted identity, still allowed
+            # by policy. No new RADIUS grant, renewal or unrestricted traffic.
+            for mac, session in current.items():
+                previous = self.renewed.get(mac)
+                device = devices.get(mac)
+                if (previous and device and device['ip'] == session.get('ip')
+                        and previous[0] == (device['ip'], device['epoch'])):
+                    identity = {'mac': mac, 'ip': session.get('ip'), 'epoch': device['epoch']}
+                    if profile_for(device, identity, restricted, now) in {'full', 'platform_only'}:
+                        retained.add(mac)
+        for mac in current.keys()-retained:
             if not re.fullmatch(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}',mac):
                 raise RouterError('invalid_captive_mac')
             self.api('/rci/parse','interface '+self.chilli+' chilli logout '+mac)
@@ -211,7 +225,7 @@ class CaptiveEnforcer(RciClient):
                 self.renewed[mac] = (identity,time.monotonic())
             pending |= old is None
         after = {x['mac'].lower():x for x in self.sessions()}
-        if set(after)-set(wanted):
+        if set(after)-retained:
             raise RouterError('captive_logout_not_verified')
         if pending or set(wanted)-set(after):
             raise RouterError('captive_login_pending')

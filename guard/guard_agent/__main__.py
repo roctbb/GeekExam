@@ -168,7 +168,8 @@ def run(config, config_path, *, enforce=False, once=False, handover_path=None):
                 try:
                     if tunnel:
                         tunnel.verify()
-                    driver.apply(policy, observations, local_now, session_grants=fresh)
+                    driver.apply(policy, None if captive and source_error is not None else observations,
+                                 local_now, session_grants=fresh)
                     verified = confirmed and source_error is None
                 except (RouterError, OSError, ValueError, KeyError, TypeError) as exc:
                     apply_error = str(exc) if isinstance(exc, RouterError) else "router_apply_failed"

@@ -5,12 +5,12 @@ import random
 import re
 from datetime import datetime, timedelta
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, g, jsonify, request
 from sqlalchemy.exc import IntegrityError
 from math import isclose
 
 from auth import api_login_required, teacher_required, current_user_id, current_role
-from models import db, Test, Attempt, Answer, Variant
+from models import db, Test, Attempt, Answer, Variant, GradeAction, User
 from checkers.check_types.exact import normalize_text
 from attempt_lifecycle import release_restrictions, finish_locked_attempt, restriction_ids
 from presence_models import PresenceConfig
@@ -18,6 +18,15 @@ import guard_admission as guard
 
 attempts_bp = Blueprint('attempts', __name__)
 attempts_bp.before_app_request(guard.verify_request_proof)
+
+
+@attempts_bp.after_app_request
+def report_dependency_times(response):
+    for name in ('guard_start', 'guard_consume', 'course_confirm_ms'):
+        duration = getattr(g, name, None)
+        if duration is not None:
+            response.headers.add('Server-Timing', f'{name};dur={duration}')
+    return response
 
 
 def _topic_from_question(question):
@@ -177,6 +186,13 @@ def _attempt_detail(attempt, include_check_config=False):
         questions.append(question)
 
     config = db.session.get(PresenceConfig, attempt.test_id)
+    audit = {}
+    if attempt.finished_at and current_role() in ('teacher', 'admin'):
+        actions = db.session.execute(db.select(GradeAction, User.name).join(User).join(Answer)
+            .where(Answer.attempt_id == attempt.id).order_by(GradeAction.id.desc()))
+        for action, teacher in actions:
+            audit.setdefault(action.answer_id, []).append(dict(at=utc_iso(action.created_at), teacher=teacher,
+                action=action.action, previous_points=action.previous_points, points=action.points))
     return {
         'id': attempt.id,
         'test_id': attempt.test_id,
@@ -195,7 +211,9 @@ def _attempt_detail(attempt, include_check_config=False):
             {
                 'id': a.id,
                 'question_id': a.question_id,
+                **({'grade_history': audit[a.id]} if a.id in audit else {}),
                 'value': a.value,
+                'value_revision': a.value_revision,
                 'points': a.points,
                 'check_state': ('error' if not attempt.finished_at and a.check_state == 'pending'
                                 and a.check_comment else a.check_state),
@@ -236,23 +254,29 @@ def join_test():
         if 'guard_ticket' not in data and 'proof_ids' not in data:
             return guard.start_proof(admission)
         candidate, proof_id = guard.consume_proof(admission, data.get('guard_ticket'), data.get('proof_ids'))
-        test = Test.query.filter_by(id=admission.test_id, code=code, is_active=True).with_for_update().first()
-        if not test:
-            return jsonify(error='Тест не найден или не активен'), 404
-        config = db.session.get(PresenceConfig, test.id)
-        existing = Attempt.query.filter_by(test_id=test.id, user_id=user_id).with_for_update().first()
-        if not guard.requires_guard(config) or guard.Admission.for_test(test.id, config, user_id, existing) != admission:
-            return guard.admission_error('Настройки доступа изменились. Войдите в тест ещё раз.', 409)
-        if existing:
-            if existing.finished_at:
-                return jsonify(error='Вы уже проходили этот тест', attempt_id=existing.id), 422
-            guard.record_binding(existing, admission, candidate, proof_id)
-            db.session.commit()
-            guard.remember_admission(existing, admission, candidate)
-            return jsonify(attempt_id=existing.id)
+        with guard.confirmed_course_access(admission, candidate):
+            test = Test.query.filter_by(id=admission.test_id, code=code, is_active=True).with_for_update().first()
+            if not test:
+                return jsonify(error='Тест не найден или не активен'), 404
+            config = db.session.get(PresenceConfig, test.id)
+            existing = Attempt.query.filter_by(test_id=test.id, user_id=user_id).with_for_update().first()
+            if not guard.requires_guard(config) or guard.Admission.for_test(test.id, config, user_id, existing) != admission:
+                return guard.admission_error('Настройки доступа изменились. Войдите в тест ещё раз.', 409)
+            if existing:
+                if existing.finished_at:
+                    return jsonify(error='Вы уже проходили этот тест', attempt_id=existing.id), 422
+                guard.record_binding(existing, admission, candidate, proof_id)
+                db.session.commit()
+                guard.remember_admission(existing, admission, candidate)
+                return jsonify(attempt_id=existing.id)
+            return _create_attempt(test, user_id, admission, candidate, proof_id)
+    return _create_attempt(test, user_id)
 
-    available = test.variants
-    if not available or any(not variant.questions for variant in available):
+
+def _create_attempt(test, user_id, admission=None, candidate=None, proof_id=None):
+    available = test.current_variants
+    if not available or db.session.scalar(db.select(db.exists().where(
+            Variant.test_id == test.id, Variant.archived.is_(False), ~Variant.questions.any()))):
         return jsonify({'error': 'Тест не содержит вариантов с вопросами'}), 422
 
     variant = random.choice(available)
@@ -358,19 +382,19 @@ def recheck_attempt(attempt_id):
         return jsonify({'error': 'Перепроверка доступна только для завершённых работ'}), 422
 
     from executor_service import submit, execution_links, publish_created
-    from celery_tasks.check_answer import check_single_answer
+    from celery_tasks.check_answer import check_single_answer, request_local_check, enqueue
     queued, local, native = [], [], []
     try:
         for answer in attempt.answers:
             question = answer.question
             if question.check_type == 'manual' or answer.check_state == 'checking': continue
+            GradeAction.record(answer, current_user_id(), 'recheck')
             if question.check_type in ('ai', 'docker'):
                 before = answer.latest_execution_id
                 submit(answer.id, answer.value, question.check_config, question.body, question.check_type, question.max_points, commit=False)
                 if answer.latest_execution_id != before: native.append(answer.latest_execution_id)
             else:
-                answer.check_state = 'checking'
-                local.append(answer.id)
+                local.append((answer.id, request_local_check(answer)))
             queued.append(answer.id)
         if not queued: return jsonify(error='Нет ответов для автоматической перепроверки'), 422
         attempt.is_checked = False
@@ -379,7 +403,8 @@ def recheck_attempt(attempt_id):
         db.session.rollback()
         return jsonify(error=str(error)), 422
     for run_id in native: publish_created(run_id)
-    for answer_id in local: check_single_answer.delay(answer_id, intermediate=False)
+    for answer_id, token in local:
+        enqueue(check_single_answer, answer_id, request_id=token)
     return jsonify(status='checking', queued=len(queued), executions=execution_links(attempt.id, attempt.user_id))
 
 

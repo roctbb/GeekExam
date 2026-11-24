@@ -39,6 +39,10 @@ class Test(db.Model):
     activated_by = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='SET NULL'))
     creator = db.relationship('User', foreign_keys=[created_by], backref='tests')
 
+    @property
+    def current_variants(self):
+        return [variant for variant in self.variants if not variant.archived]
+
 
 class Variant(db.Model):
     __tablename__ = 'variants'
@@ -46,6 +50,9 @@ class Variant(db.Model):
     test_id = db.Column(db.Integer, db.ForeignKey('tests.id'), nullable=False)
     title = db.Column(db.String(255), nullable=False)
     order = db.Column(db.Integer, default=0)
+
+    archived = db.Column(db.Boolean, nullable=False, server_default=db.false())
+    revision = db.Column(db.Integer, nullable=False, server_default='1')
 
     questions = db.relationship('Question', backref='variant', cascade='all, delete-orphan', order_by='Question.order')
 
@@ -94,7 +101,26 @@ class Answer(db.Model):
     points = db.Column(db.Float(precision=53), nullable=True)
     check_state = db.Column(db.String(20), default='pending', nullable=False)
     check_comment = db.Column(db.Text, nullable=True)
+    value_revision = db.Column(db.Integer, nullable=False, server_default='0')
+    versioned_writes = db.Column(db.Boolean, nullable=False, server_default=db.false())
+    check_request_id = db.Column(db.String(36), nullable=True)
     latest_execution_id = db.Column(db.String(36), nullable=True)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     question = db.relationship('Question', backref='answers')
+
+
+class GradeAction(db.Model):
+    __tablename__ = 'grade_actions'
+    id = db.Column(db.Integer, primary_key=True)
+    answer_id = db.Column(db.Integer, db.ForeignKey('answers.id', ondelete='CASCADE'), index=True, nullable=False)
+    teacher_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    action = db.Column(db.String(16), nullable=False)
+    previous_points = db.Column(db.Float(precision=53))
+    points = db.Column(db.Float(precision=53))
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    @classmethod
+    def record(cls, answer, teacher_id, action, points=None):
+        db.session.add(cls(answer_id=answer.id, teacher_id=teacher_id, action=action,
+                           previous_points=answer.points, points=points))

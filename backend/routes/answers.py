@@ -1,6 +1,6 @@
 import json
 from flask import Blueprint, jsonify, request, abort
-from models import db
+from models import db, GradeAction
 from auth import api_login_required, teacher_required, current_user_id
 from attempt_lifecycle import lock_answer, finish_if_expired
 from validation import validate_answer
@@ -61,13 +61,24 @@ def save_answer(answer_id):
         return jsonify({'error': str(e)}), 422
     # If value changed after an intermediate check, reset check state so the
     # answer is re-evaluated on final submission.
+    expected = data.get('value_revision')
+    if 'value_revision' in data and (type(expected) is not int or expected < 0):
+        return jsonify(error='Некорректная версия ответа'), 422
     if answer.value != new_value:
+        if (answer.versioned_writes or expected is not None) and expected != answer.value_revision:
+            return jsonify(error='Ответ изменён в другой вкладке.', error_code='answer_conflict',
+                           value_revision=answer.value_revision, value=answer.value), 409
+        answer.value_revision += 1
+        answer.check_request_id = None
         answer.check_state = 'pending'
         answer.points = None
         answer.check_comment = None
+    if expected is not None:
+        answer.versioned_writes = True
     answer.value = new_value
+    revision = answer.value_revision
     db.session.commit()
-    return jsonify({'status': 'saved'})
+    return jsonify(status='saved', value_revision=revision)
 
 
 @answers_bp.route('/api/answers/<int:answer_id>/check', methods=['POST'])
@@ -95,11 +106,10 @@ def intermediate_check(answer_id):
             db.session.rollback()
             return jsonify(error=str(error)), 422
         return jsonify(status='checking', executions=execution_links(attempt.id, attempt.user_id))
-    answer.check_state = 'checking'
+    from celery_tasks.check_answer import request_local_check, enqueue, check_single_answer
+    token = request_local_check(answer)
     db.session.commit()
-
-    from celery_tasks.check_answer import check_single_answer
-    check_single_answer.delay(answer_id, intermediate=True)
+    enqueue(check_single_answer, answer_id, intermediate=True, request_id=token)
 
     return jsonify({'status': 'checking'})
 
@@ -120,6 +130,7 @@ def recheck_answer(answer_id):
         return jsonify({'error': 'Проверка уже выполняется'}), 422
     from executor_service import submit, execution_links
     try:
+        GradeAction.record(answer, current_user_id(), 'recheck')
         submit(answer.id, answer.value, question.check_config, question.body, question.check_type, question.max_points)
     except ValueError as error:
         db.session.rollback()
@@ -143,6 +154,8 @@ def grade_answer(answer_id):
     comment = data.get('comment')
     if comment is not None and not isinstance(comment, str):
         return jsonify({'error': 'Комментарий должен быть строкой'}), 422
+    GradeAction.record(answer, current_user_id(), 'grade', points)
+    attempt.is_checked = False
     answer.points = points
     answer.check_comment = _strip_nul_chars(comment)
     answer.check_state = 'checked'

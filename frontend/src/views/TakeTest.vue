@@ -50,6 +50,16 @@
     </div>
     <div v-if="draftWarning" class="alert alert-warning" role="alert">{{ draftWarning }}</div>
 
+    <template v-for="(question, index) in store.attempt.questions" :key="question.id">
+      <div v-if="conflicts[store.answers[question.id]?.id]" class="alert alert-warning" role="alert">
+        Вопрос {{ index + 1 }}. Ответ изменён в другой вкладке. Ваш черновик остаётся в этой вкладке.
+        <details><summary>Посмотреть ответ с сервера</summary>
+          <pre class="text-wrap">{{ conflicts[store.answers[question.id].id].value?.text ?? conflicts[store.answers[question.id].id].value }}</pre>
+        </details>
+        <button class="btn btn-sm btn-outline-secondary me-2" @click="resolveConflict(store.answers[question.id], false)">Оставить ответ с сервера</button>
+        <button class="btn btn-sm btn-primary" :disabled="saveClosed" @click="resolveConflict(store.answers[question.id], true)">Сохранить мой черновик</button>
+      </div>
+    </template>
     <!-- Question tabs -->
     <div class="ge-question-tabs">
       <button v-for="(q, i) in store.attempt.questions" type="button" :aria-label="`Вопрос ${i + 1}`" :aria-current="activeTab === i ? 'step' : undefined" :key="q.id" :disabled="uploading"
@@ -200,14 +210,19 @@ let leaveUnsaved = false
 function draftStored(ok) {
   draftWarning.value = ok ? '' : 'Не удалось сохранить резервный черновик в браузере. Не закрывайте страницу, пока ответы не отправлены на сервер.'
 }
+const conflicts = ref({})
 const saver = createAnswerSaver(async (id, value) => {
   const started = performance.now(), epoch = connectionEpoch
   try {
-    await api.saveAnswer(id, value)
+    if (conflicts.value[id]) throw new Error('answer_conflict')
+    const answer = Object.values(store.answers).find(item => item.id === id)
+    const { data } = await api.saveAnswer(id, value, answer.value_revision)
+    if (Number.isInteger(data?.value_revision)) store.updateAnswer(answer.question_id, { value_revision: data.value_revision })
     confirmed(started, epoch)
     draftStored(drafts.acknowledge(id, value))
   } catch (e) {
     if (epoch === connectionEpoch && (!e.response || e.response.data?.error_code?.startsWith('guard_') || e.response.status >= 500)) connectionFailed(e)
+    if (e.response?.data?.error_code === 'answer_conflict') conflicts.value[id] = e.response.data
     if (e?.response?.data?.error_code === 'attempt_finished') { saveClosed.value = true; stopTimer() }
     throw e
   }
@@ -342,10 +357,25 @@ async function confirmFinish() {
   await doFinish()
 }
 
+function resolveConflict(answer, keepLocal) {
+  const other = conflicts.value[answer.id]
+  if (!other) return
+  delete conflicts.value[answer.id]
+  store.updateAnswer(answer.question_id, { value_revision: other.value_revision })
+  if (keepLocal) {
+    retrySaves()
+  } else {
+    saver.discard(answer.id)
+    draftStored(drafts.acknowledge(answer.id, answer.value))
+    store.updateAnswer(answer.question_id, { value: other.value, points: null, check_state: 'pending', check_comment: null })
+    live?.refresh()
+  }
+}
+
 async function retrySaves() {
   actionError.value = ''
   try { await saver.flush() } catch {
-    actionError.value = 'Не удалось сохранить ответы. Проверьте соединение и повторите.'
+    if (!Object.keys(conflicts.value).length) actionError.value = 'Не удалось сохранить ответы. Проверьте соединение и повторите.'
   }
 }
 
@@ -423,12 +453,14 @@ function mergeSnapshot(data) {
   Object.assign(store.attempt, data)
   for (const answer of data.answers) {
     const local = store.answers[answer.question_id]
-    if (local && !saver.hasPending(answer.id) && sameAnswerValue(local.value, answer.value)) {
+    if (local && !saver.hasPending(answer.id) && answer.value_revision > local.value_revision) {
+      store.updateAnswer(answer.question_id, answer)
+    } else if (local && !saver.hasPending(answer.id) && sameAnswerValue(local.value, answer.value)) {
       // The backend keeps an active attempt ungraded (pending). Its HTTP
       // snapshot must not erase a matching intermediate result from Socket.IO.
       const preserveResult = !data.finished_at && answer.check_state === 'pending'
         && ['intermediate', 'error'].includes(local.check_state)
-      if (!preserveResult) store.updateAnswer(answer.question_id, answer)
+      if (!preserveResult && !(answer.value_revision < local.value_revision)) store.updateAnswer(answer.question_id, answer)
     }
   }
   if (data.finished_at) showFinished(data)
