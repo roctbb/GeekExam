@@ -145,8 +145,11 @@ def run(config, config_path, *, enforce=False, once=False, handover_path=None):
                        "capabilities": {"ipv4_filter": bool(driver), "ipv6_filter": False, "connections_revocation": False}}
             if source_error:
                 message["source_error"] = source_error
-            elif observations.unresolved_macs:
-                message["unresolved_macs"] = observations.unresolved_macs
+            else:
+                if captive:
+                    message["devices"] = driver.portal_observations(observations)
+                if observations.unresolved_macs:
+                    message["unresolved_macs"] = observations.unresolved_macs
             # A fresh sequence/sample after a timeout avoids re-dating old evidence.
             sequence += 1
             cloud_error, confirmed = None, False

@@ -59,9 +59,7 @@ const networkLogin = ref(null),
   loginRedirecting = ref(false);
 const networkConnected = computed(() => {
   const state = networkState.value;
-  return state?.state === "authenticated" && state.router?.status === "applied" &&
-    state.device?.presence === "online" && ["full", "platform_only"].includes(state.device.profile) &&
-    freshData.value;
+  return state?.access_confirmed && freshData.value;
 });
 const connectionProblem = computed(() => {
   if (networkError.value) return networkError.value;

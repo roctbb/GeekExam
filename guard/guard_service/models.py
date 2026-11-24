@@ -98,6 +98,7 @@ class Device(db.Model):
     epoch = db.Column(db.String(100), nullable=False)
     associated = db.Column(db.Boolean, nullable=False, default=True)
     observation_uncertain = db.Column(db.Boolean, nullable=False, server_default=db.false())
+    portal_profile = db.Column(db.String(16))
     observed_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     __table_args__ = (db.UniqueConstraint("router_id", "mac"),)
 

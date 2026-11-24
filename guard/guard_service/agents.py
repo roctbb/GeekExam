@@ -130,8 +130,11 @@ def sync():
     segments = {seg.interface: seg for seg in db.session.execute(db.select(Segment).where(Segment.router_id == router.id)).scalars()}
     records, seen = [], set()
     for item in data["devices"]:
-        if not isinstance(item, dict) or set(item) - {"mac", "ip", "name", "epoch", "interface"} or not {"mac", "epoch", "interface"} <= set(item):
+        if not isinstance(item, dict) or set(item) - {"mac", "ip", "name", "epoch", "interface", "portal_profile"} or not {"mac", "epoch", "interface"} <= set(item):
             raise ApiError("invalid_device")
+        profile = item.get("portal_profile")
+        if "portal_profile" in item and (data["mode"] != "enforce" or profile not in ("pending", "full", "platform_only")):
+            raise ApiError("invalid_portal_profile")
         mac = mac_address(item["mac"])
         if mac in seen or mac in uncertain or item["interface"] not in segments:
             raise ApiError("duplicate_mac_or_unknown_segment")
@@ -145,7 +148,7 @@ def sync():
             if address.is_multicast or address.is_unspecified or address.is_loopback:
                 raise ApiError("invalid_device_ip")
             ip = str(address)
-        records.append((mac, ip, text(item.get("name", ""), 160, True), text(item["epoch"], 100), segments[item["interface"]]))
+        records.append((mac, ip, text(item.get("name", ""), 160, True), text(item["epoch"], 100), segments[item["interface"]], profile))
     ips = [record[1] for record in records if record[1] is not None]
     if len(ips) != len(set(ips)):
         raise ApiError("duplicate_active_ip")
@@ -164,7 +167,7 @@ def sync():
         changed = True
     known = {dev.mac: dev for dev in db.session.execute(db.select(Device).where(Device.router_id == router.id)).scalars()}
     observed_at = now()-timedelta(seconds=source_age)
-    for mac, ip, name, epoch, segment in records if usable else []:
+    for mac, ip, name, epoch, segment, profile in records if usable else []:
         device = known.get(mac)
         if device is not None and not device.associated:
             previous_binding = db.session.execute(db.select(NetworkSession).where(
@@ -186,6 +189,7 @@ def sync():
             changed = True
         device.ip, device.epoch, device.segment_id = ip, epoch, segment.id
         device.name, device.associated, device.observed_at = name, True, observed_at
+        device.portal_profile = profile
         if device.observation_uncertain:
             device.observation_uncertain = False
     if data["complete"] and usable:

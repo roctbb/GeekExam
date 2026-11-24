@@ -78,6 +78,7 @@ class CaptiveEnforcer(RciClient):
         self.radius = LanRadius(str(listen), radius_source, secret, self.nas_id,
                                 settings['auth_port'], settings['acct_port'])
         self.renewed = {}
+        self.portal_profiles, self.portal_checked_at = {}, 0
         self.probed, self.session_cache = {}, (0, [])
         self.read_nat = BatchedRead(self._nat_snapshot)
         self.radius.start()
@@ -146,7 +147,16 @@ class CaptiveEnforcer(RciClient):
             raise RouterError('unsupported_captive_session_schema')
         return result.get('host',[])
 
+    def portal_observations(self, observations):
+        # Report only a recent ACL and native session readback for the same association.
+        profiles = self.portal_profiles if time.monotonic() - self.portal_checked_at < 10 else {}
+        return [
+            {**row, 'portal_profile': profiles.get((row['mac'], row['ip'], row['epoch']), 'pending')}
+            if row['interface'] == self.bridge else row for row in observations
+        ]
+
     def apply(self, policy, observations, now, *, session_grants=True):
+        self.portal_profiles = {}
         local_ipv6_only(self.api('/rci/show/ipv6/route'))
         config = self.api('/rci/interface/'+self.chilli)
         chilli = config.get('chilli',{})
@@ -174,6 +184,7 @@ class CaptiveEnforcer(RciClient):
         restricted = policy['manual_restriction'] or any(not x['expires_at'] or parse_time(x['expires_at']) > now for x in policy['restrictions'])
         devices = {x['mac']:x for x in policy['devices']}
         wanted,full_addresses = {},[]
+        profiles = {}
         # None denotes a failed observation. A complete empty list means the
         # classroom is empty and its authorizations must be removed.
         for observed in observations or ():
@@ -186,6 +197,7 @@ class CaptiveEnforcer(RciClient):
                 profile = profile_for(device,observed,restricted,now,session_grants=session_grants)
                 if profile in {'full','platform_only'}:
                     wanted[observed['mac']] = observed
+                    profiles[(observed['mac'], observed['ip'], observed['epoch'])] = profile
                 if profile == 'full':
                     full_addresses.append(observed['ip'])
         # Restrict traffic BEFORE admitting any new native portal session. The
@@ -211,7 +223,7 @@ class CaptiveEnforcer(RciClient):
                 raise RouterError('invalid_captive_mac')
             self.api('/rci/parse','interface '+self.chilli+' chilli logout '+mac)
             self.renewed.pop(mac,None)
-        pending = False
+        pending = set()
         for mac, observed in wanted.items():
             old = current.get(mac)
             if old and old.get('ip') != observed['ip']:
@@ -223,11 +235,16 @@ class CaptiveEnforcer(RciClient):
                 username,password = self.radius.grant(mac,*identity)
                 self.api('/rci/parse','interface '+self.chilli+' chilli login '+mac+' username '+username+' password '+password)
                 self.renewed[mac] = (identity,time.monotonic())
-            pending |= old is None
+            if old is None:
+                pending.add(mac)
         after = {x['mac'].lower():x for x in self.sessions()}
         if set(after)-retained:
             raise RouterError('captive_logout_not_verified')
-        if pending or set(wanted)-set(after):
+        pending.update(mac for mac, row in wanted.items() if after.get(mac, {}).get('ip') != row['ip'])
+        if session_grants:
+            self.portal_profiles = {key: profile for key, profile in profiles.items() if key[0] not in pending}
+            self.portal_checked_at = time.monotonic()
+        if pending:
             raise RouterError('captive_login_pending')
 
     def stop(self):

@@ -132,5 +132,13 @@ def status(login_id):
     device = db.session.get(Device, binding.device_id) if binding else None
     valid = bool(binding and binding.user_id == g.user.id and not binding.revoked_at and
                  binding.expires_at > now() and active_session(device, router) == binding)
+    current = device_state(device, router) if valid else None
+    network = router_state(router)
+    confirmed = False
+    if (current and current['session_id'] == binding.id and current['presence'] == 'online'
+            and current['profile'] in ('full', 'platform_only') and network['status'] in ('applied', 'pending')):
+        # Older agents only acknowledge the whole policy.
+        confirmed = (network['status'] == 'applied' if device.portal_profile is None
+                     else device.portal_profile == current['profile'])
     return jsonify(state='authenticated' if valid else 'pending' if row.expires_at > now() and not row.completed_at else 'expired',
-                   device=device_state(device, router) if valid else None, router=router_state(router))
+                   device=current, router=network, access_confirmed=confirmed)

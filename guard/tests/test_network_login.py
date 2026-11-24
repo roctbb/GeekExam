@@ -59,6 +59,57 @@ def test_portal_authentication_upgrades_an_existing_exam_only_binding(app, login
         assert NetworkSession.query.count() == 1
 
 
+def test_portal_displays_own_verified_access_while_another_login_is_pending(app, login, enroll):
+    agent, headers = prepare(app, enroll)
+    devices = observation()['devices']
+    devices.append({**devices[0], 'mac': '02:00:00:00:00:02', 'ip': '192.0.2.140', 'epoch': 'second'})
+    def sync(sequence, profiles):
+        rows = [{**row, 'portal_profile': profile} for row, profile in zip(devices, profiles)]
+        response = agent.post('/api/v1/agent/sync', headers=headers,
+                              json=observation(sequence, devices=rows, mode='enforce'))
+        assert response.status_code == 200
+        return response.json
+
+    sync(1, ['pending', 'pending'])
+    pupils = []
+    for user_id, row in zip((4, 5), devices):
+        client = login(user_id)
+        proof = begin(client).json
+        assert complete(agent, headers, proof['token'], peer_ip=row['ip'], mac=row['mac'], epoch=row['epoch']).status_code == 200
+        pupils.append((client, '/api/v1/network-login/'+proof['id']))
+    def states():
+        return [client.get(url).json for client, url in pupils]
+
+    snapshot = sync(2, ['full', 'pending'])
+    report = dict(id='pending-two-devices', boot_id='boot-one', revision=snapshot['policy']['revision'],
+                  policy_hash=snapshot['policy_hash'], mode='enforce', verified=False,
+                  connections_revoked=False, error='captive_login_pending')
+    assert agent.post('/api/v1/agent/report', headers=headers, json=report).status_code == 200
+    first, second = states()
+    assert first['router']['status'] == second['router']['status'] == 'pending'
+    assert first['access_confirmed'] and not second['access_confirmed']
+    sync(3, ['full', 'full'])
+    assert all(state['access_confirmed'] for state in states())
+    sync(4, ['platform_only', 'full'])
+    assert [state['access_confirmed'] for state in states()] == [False, True]
+    app.clock.value += timedelta(minutes=1)
+    assert not any(state['access_confirmed'] for state in states())
+
+
+def test_portal_with_legacy_agent_requires_applied_revision(app, login, enroll):
+    agent, headers = prepare(app, enroll)
+    pupil = login(4)
+    proof = begin(pupil).json
+    url = '/api/v1/network-login/' + proof['id']
+    assert complete(agent, headers, proof['token']).status_code == 200
+    result = agent.post('/api/v1/agent/sync', headers=headers, json=observation(1, mode='enforce')).json
+    assert not pupil.get(url).json['access_confirmed']
+    report = dict(id='legacy-report', boot_id='boot-one', revision=result['policy']['revision'],
+                  policy_hash=result['policy_hash'], mode='enforce', verified=True, connections_revoked=False)
+    assert agent.post('/api/v1/agent/report', headers=headers, json=report).status_code == 200
+    assert pupil.get(url).json['access_confirmed']
+
+
 def test_restricted_student_and_admin_device_exception(app,login,enroll):
     agent,headers=prepare(app,enroll)
     client=login(4); proof=begin(client).json

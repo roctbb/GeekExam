@@ -66,6 +66,30 @@ def test_study_mode_round_trip_preserves_native_session_without_reauthentication
         ['10.1.30.2'],[],['10.1.30.2'],[]]
 
 
+def test_partial_native_login_confirms_only_current_matching_sessions():
+    driver, _ = driver_with_session()
+    devices = [
+        dict(mac='02:00:00:00:00:01', ip='10.1.30.2', epoch='current', interface='Bridge1'),
+        dict(mac='02:00:00:00:00:02', ip='10.1.30.3', epoch='new', interface='Bridge1'),
+    ]
+    choices = [dict(profile='full', when='always', expires_at=None, requires_session=True)]
+    policy = dict(manual_restriction=False, restrictions=[], resources=[{'ip':'195.133.49.12','port':443}],
+                  devices=[{**row, 'choices': choices} for row in devices])
+    with pytest.raises(RouterError, match='captive_login_pending'):
+        driver.apply(policy, devices, datetime.now(timezone.utc))
+    assert [r['portal_profile'] for r in driver.portal_observations(devices)] == ['full', 'pending']
+    for change in ({'ip': '10.1.30.9'}, {'epoch': 'reconnected'}):
+        assert driver.portal_observations([{**devices[0], **change}])[0]['portal_profile'] == 'pending'
+    assert 'portal_profile' not in devices[0]
+    driver.portal_checked_at -= 11
+    assert driver.portal_observations(devices)[0]['portal_profile'] == 'pending'
+
+    driver.sessions = Mock(side_effect=[[devices[0]], [{**devices[0], 'ip': '10.1.30.9'}]])
+    with pytest.raises(RouterError, match='captive_login_pending'):
+        driver.apply(policy, devices[:1], datetime.now(timezone.utc))
+    assert driver.portal_observations(devices)[0]['portal_profile'] == 'pending'
+
+
 def test_tunnel_control_address_does_not_replace_pupil_dns_server():
     driver,_=driver_with_session()
     driver.router_ip='10.77.4.2'
