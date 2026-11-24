@@ -23,6 +23,7 @@ def prepare(config,destination):
     state=cloud.post('handover',{})
     rci=RciClient(config['router_url'],config.get('username','admin'),password_source(config),timeout=4)
     hosts={x['mac'].lower():x for x in rci.read('hotspot')['host']}
+    sampling_started=time.monotonic()
     stations=rci.read('associations')['station']
     sampled=time.monotonic()
     # Conservatively reject any association young enough to have restarted
@@ -44,7 +45,7 @@ def prepare(config,destination):
         previous[mac]={'context':[device['ip'],interface,str(station.get('ap',''))],
                        'age':age,'epoch':device['epoch']}
     private_write(destination,{'schema':1,'identity':identity_fingerprint(config),'boot_id':state['boot_id'],
-        'next_sequence':state['next_sequence'],'observed_monotonic':sampled,'previous':previous})
+        'next_sequence':state['next_sequence'],'observed_monotonic':sampling_started,'previous':previous})
     print('Maintenance handover prepared; continuous associations: '+str(len(previous)),flush=True)
 
 

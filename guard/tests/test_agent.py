@@ -111,6 +111,82 @@ def test_observer_uses_association_not_dhcp_and_rotates_on_reconnect():
     assert observer.read() == []
 
 
+@pytest.mark.parametrize("elapsed,age", [(8, 105), (24, 124)])
+def test_router_uptime_spanning_both_samples_keeps_epoch(monkeypatch, elapsed, age):
+    clock = 1000
+    monkeypatch.setattr("guard_agent.observer.time.monotonic", lambda: clock)
+    rci = FakeRci()
+    observer = Observer(rci, ["Bridge1"])
+    first = observer.read()[0]["epoch"]
+    clock += elapsed
+    rci.stations[0]["uptime"] = age
+    assert observer.read()[0]["epoch"] == first
+
+
+def test_new_association_can_outlive_previous_uptime_during_gap(monkeypatch):
+    clock = 1000
+    monkeypatch.setattr("guard_agent.observer.time.monotonic", lambda: clock)
+    rci = FakeRci()
+    rci.stations[0]["uptime"] = 1
+    observer = Observer(rci, ["Bridge1"])
+    first = observer.read()[0]["epoch"]
+    clock += 15
+    rci.stations[0]["uptime"] = 15
+    assert observer.read()[0]["epoch"] != first
+
+
+def test_frozen_router_uptime_cannot_be_kept_alive_by_frequent_reads(monkeypatch):
+    clock = 1000
+    monkeypatch.setattr("guard_agent.observer.time.monotonic", lambda: clock)
+    observer = Observer(FakeRci(), ["Bridge1"])
+    first = observer.read()[0]["epoch"]
+    clock += 1
+    assert observer.read()[0]["epoch"] == first
+    for _ in range(3):
+        clock += 5
+        assert observer.read()[0]["epoch"] == first
+    clock += 5
+    assert observer.read()[0]["epoch"] != first
+
+
+def test_stale_station_read_is_discarded_before_updating_observer(monkeypatch):
+    clock = 1000
+    monkeypatch.setattr("guard_agent.observer.time.monotonic", lambda: clock)
+    rci = FakeRci()
+    observer = Observer(rci, ["Bridge1"])
+    first = observer.read()[0]["epoch"]
+
+    def slow_address(*_):
+        nonlocal clock
+        clock += 21
+        return rci.hosts[0]["ip"]
+
+    observer.address_resolver = slow_address
+    observer.address_resolver_interfaces = {"Bridge1"}
+    rci.stations[0]["uptime"] = 0
+    with pytest.raises(RouterError, match="stale_observation"):
+        observer.read()
+
+    observer.address_resolver = None
+    rci.stations[0]["uptime"] = 121
+    assert observer.read()[0]["epoch"] == first
+
+
+@pytest.mark.parametrize("change", ["ap", "ip", "interface"])
+def test_uptime_cannot_preserve_epoch_across_network_identity_change(change):
+    rci = FakeRci()
+    observer = Observer(rci, ["Bridge1", "Bridge2"])
+    first = observer.read()[0]["epoch"]
+    rci.stations[0]["uptime"] = 105
+    if change == "ap":
+        rci.stations[0]["ap"] = "AP2"
+    elif change == "ip":
+        rci.hosts[0]["ip"] = "192.168.12.30"
+    else:
+        rci.hosts[0]["interface"]["id"] = "Bridge2"
+    assert observer.read()[0]["epoch"] != first
+
+
 def test_bad_or_unknown_association_cannot_become_complete_offline_observation():
     rci = FakeRci()
     rci.stations.append({"mac":"02:00:00:00:00:03","uptime":10})

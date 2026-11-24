@@ -1,9 +1,12 @@
 """Only current Wi-Fi association evidence is treated as online."""
 import ipaddress
+import math
 import time
 import uuid
 
 from .rci import RouterError, normalize_mac
+
+OBSERVATION_TTL = 20
 
 
 def table(value, key):
@@ -16,16 +19,17 @@ def table(value, key):
 
 
 def uptime(value):
-    if type(value) in {int, float} and value >= 0:
-        return float(value)
     if isinstance(value, str):
         try:
             parts = value.split(":")
             if len(parts) == 3:
-                return int(parts[0])*3600 + int(parts[1])*60 + float(parts[2])
-            return float(value)
+                value = int(parts[0])*3600 + int(parts[1])*60 + float(parts[2])
+            else:
+                value = float(value)
         except ValueError:
             pass
+    if type(value) in {int, float} and math.isfinite(value) and value >= 0:
+        return float(value)
     # Without a reconnection indicator we cannot safely preserve a user grant.
     raise RouterError("unsupported_association_uptime")
 
@@ -36,11 +40,13 @@ class Observer:
         self.aliases = aliases or {}
         self.address_resolver = address_resolver
         self.address_resolver_interfaces = set()
-        self.last_complete = None
 
     def read(self):
+        read_started = time.monotonic()
         hosts = table(self.client.read("hotspot"), "host")
+        association_started = time.monotonic()
         stations = table(self.client.read("associations"), "station")
+        association_received = time.monotonic()
         hosts = {normalize_mac(host["mac"]): host for host in hosts}
         current, records, seen_ips = {}, [], set()
         for station in stations:
@@ -76,15 +82,24 @@ class Observer:
                 address = None
             age = uptime(station.get("uptime"))
             previous = self.previous.get(mac)
-            # Rotate on reconnect, IP/network/AP change, and after an observation gap.
             context = (address, interface, str(station.get("ap", "")))
-            elapsed = time.monotonic() - self.last_complete if self.last_complete is not None else 0
-            continuous = previous and previous["context"] == context and age + 2 >= previous["age"] + elapsed
-            if self.last_complete is None or time.monotonic() - self.last_complete > 20:
-                continuous = False
+            sampled_at = association_started
+            continuous = False
+            if previous and previous["context"] == context:
+                # The current association must predate the earliest possible
+                # previous sample, allowing one second for router rounding.
+                gap = association_received - previous["sampled_at"]
+                if age == previous["age"]:
+                    # Rapid reads can share a router tick. Keep its first
+                    # timestamp so repeated reads cannot mask a stopped timer.
+                    sampled_at = previous["sampled_at"]
+                progressing = age > previous["age"] or (age == previous["age"] and gap <= OBSERVATION_TTL)
+                continuous = progressing and age > gap + 1
             epoch = previous["epoch"] if continuous else str(uuid.uuid4())
-            current[mac] = {"context": context, "age": age, "epoch": epoch}
+            current[mac] = {"context": context, "age": age, "epoch": epoch, "sampled_at": sampled_at}
             records.append({"mac": mac, "ip": address, "interface": interface, "epoch": epoch,
                             "name": "".join(c for c in str(host.get("name") or host.get("hostname") or "") if ord(c) >= 32)[:160]})
-        self.previous, self.last_complete = current, time.monotonic()
+        if time.monotonic() - read_started > OBSERVATION_TTL:
+            raise RouterError("stale_observation")
+        self.previous = current
         return records

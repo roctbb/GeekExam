@@ -55,8 +55,8 @@ def consume_handover(path,config,observer):
             if type(age) not in {int,float} or not math.isfinite(age) or age<0:
                 raise ValueError()
             epoch=str(uuid.UUID(row['epoch']))
-            previous[mac]={'context':tuple(context),'age':age,'epoch':epoch}
-        observer.previous,observer.last_complete=previous,saved
+            previous[mac]={'context':tuple(context),'age':age,'epoch':epoch,'sampled_at':saved}
+        observer.previous=previous
     except (ValueError,TypeError,KeyError,AttributeError):
         raise RouterError('invalid_maintenance_handover') from None
     print('{"status":"maintenance_handover_loaded"}',flush=True)
