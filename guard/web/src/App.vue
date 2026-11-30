@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import WifiHistory from "./WifiHistory.vue";
 import ActionMenu from "./ActionMenu.vue";
@@ -235,23 +235,69 @@ function date(value) {
       })
     : "Нет данных";
 }
+function roomViewKey() {
+  const user = me.value;
+  if (!user || portalRouter || !["admin", "teacher"].includes(user.role)) return "";
+  return `geekguard:room-view:${user.id}:${user.role}`;
+}
+function resetJournal(page = 1) {
+  journalRequest++;
+  events.value = [];
+  journal.value = { page, page_size: journalSize.value, pages: 1, total: 0, until: "" };
+  journalBusy.value = false;
+  journalError.value = "";
+}
+function setRoomView(view = {}) {
+  selectedId.value = typeof view.roomId === "string" ? view.roomId : "";
+  tab.value = ["students", "devices", "settings", "audit"].includes(view.tab) ? view.tab : "students";
+  search.value = typeof view.search === "string" ? view.search : "";
+  filter.value = ["online", "unbound", "all", "offline", "unknown"].includes(view.filter)
+    ? view.filter
+    : "online";
+  journalGroup.value = ["actions", "reports", "all"].includes(view.journalGroup)
+    ? view.journalGroup
+    : "actions";
+  journalSize.value = [20, 50, 100].includes(view.journalSize) ? view.journalSize : 20;
+  resetJournal(Number.isSafeInteger(view.journalPage) && view.journalPage > 0 ? view.journalPage : 1);
+}
+function restoreRoomView() {
+  const key = roomViewKey();
+  if (!key) return;
+  try {
+    setRoomView(JSON.parse(window.sessionStorage.getItem(key)) ?? {});
+  } catch {
+    // The dashboard also works with unavailable or corrupt browser storage.
+  }
+}
+watch([selectedId, tab, search, filter, journalGroup, journalSize, () => journal.value.page], () => {
+  const key = roomViewKey();
+  if (!key || !selectedId.value) return;
+  try {
+    window.sessionStorage.setItem(key, JSON.stringify({
+      roomId: selectedId.value,
+      tab: tab.value,
+      search: search.value,
+      filter: filter.value,
+      journalGroup: journalGroup.value,
+      journalSize: journalSize.value,
+      journalPage: journal.value.page,
+    }));
+  } catch {
+    // Storage availability must not affect the current view.
+  }
+});
 function clearAccount() {
   accountGeneration++;
   me.value = null;
   currentData.value = null;
   rooms.value = [];
-  selectedId.value = "";
+  setRoomView();
   ownDevices.value = [];
   networkLogin.value = null;
   networkState.value = null;
   connecting.value = false;
   networkError.value = "";
   users.value = [];
-  events.value = [];
-  journalRequest++;
-  journal.value = { page: 1, page_size: 20, pages: 1, total: 0, until: "" };
-  journalBusy.value = false;
-  journalError.value = "";
   dialog.value = null;
   enrollment.value = null;
   error.value = "";
@@ -293,9 +339,10 @@ async function load() {
   try {
     const identity = await api("/api/me");
     if (generation !== accountGeneration) return;
-    if (identity.role !== me.value.role) {
+    if (identity.id !== me.value.id || identity.role !== me.value.role) {
       clearAccount();
       me.value = identity;
+      restoreRoomView();
       if (portalRouter) void connectNetwork();
       else reloadQueued = true;
       return;
@@ -317,18 +364,23 @@ async function load() {
     const list = await api("/api/v1/rooms");
     if (generation !== accountGeneration) return;
     rooms.value = list.items;
-    if (
-      !selectedId.value ||
-      !rooms.value.some((r) => r.id === selectedId.value)
-    )
+    if (!rooms.value.some((r) => r.id === selectedId.value)) {
+      if (selectedId.value) {
+        setRoomView();
+        currentData.value = null;
+        dialog.value = null;
+      }
       selectedId.value = rooms.value[0]?.id || "";
+    }
     const roomId = selectedId.value;
     if (roomId) {
       const details = await api(`/api/v1/rooms/${roomId}`);
       if (generation !== accountGeneration || roomId !== selectedId.value)
         return;
+      const openJournal = currentData.value?.id !== roomId && tab.value === "audit";
       currentData.value = details;
       lastLoadedAt.value = clock.value = Date.now();
+      if (openJournal) await loadJournal(journal.value.page, true);
     } else currentData.value = null;
   } catch (e) {
     if (portalRouter && e.status === 401) signInToNetwork();
@@ -347,17 +399,12 @@ async function load() {
     }
   }
 }
+async function refreshRoom() {
+  await load();
+  if (tab.value === "audit") await loadJournal(journal.value.page, true);
+}
 async function changeRoom(id) {
-  journalRequest++;
-  events.value = [];
-  journal.value = {
-    page: 1,
-    page_size: journalSize.value,
-    pages: 1,
-    total: 0,
-    until: "",
-  };
-  journalError.value = "";
+  resetJournal();
   dialog.value = null;
   selectedId.value = id;
   currentData.value = null;
@@ -682,6 +729,7 @@ async function setTab(value) {
 onMounted(async () => {
   try {
     me.value = await api("/api/me");
+    restoreRoomView();
     await load();
   } catch (e) {
     if (portalRouter && e.status === 401) signInToNetwork();
@@ -828,7 +876,7 @@ onUnmounted(() => {
               </h1>
               <p v-if="current?.description">{{ current.description }}</p>
             </div>
-            <button class="button" :disabled="busy" @click="load">
+            <button class="button" :disabled="busy" @click="refreshRoom">
               <Icon name="refresh" /> Обновить
             </button>
           </div>
@@ -1094,7 +1142,7 @@ onUnmounted(() => {
                 <button
                   class="button"
                   :disabled="journalBusy"
-                  @click="loadJournal(1, true)"
+                  @click="loadJournal(journal.page, true)"
                 >
                   <Icon name="refresh" /> Обновить
                 </button>
