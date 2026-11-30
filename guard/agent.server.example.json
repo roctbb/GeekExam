@@ -18,7 +18,7 @@
     "origin": "https://guard.geekclass.ru:18766",
     "student_subnets": ["10.1.30.0/24"],
     "nat_peer_ips": ["10.77.4.2"],
-    "allowed_origins": ["https://exam.geekclass.ru", "https://guard.geekclass.ru"],
+    "allowed_origins": ["https://exam.geekclass.ru", "https://battle.geekclass.ru", "https://guard.geekclass.ru"],
     "tls_cert_file": "/secrets/tls/fullchain.pem",
     "tls_key_file": "/secrets/tls/privkey.pem",
     "diagnostics": true

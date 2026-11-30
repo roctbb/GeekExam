@@ -62,6 +62,17 @@ Bearer JWT HS256 с `GUARD_EXAM_SERVICE_SECRET`: `sub:"geekexam", aud:"guard:exa
 
 В первой версии сетевое присутствие не доказывает, что вкладка теста открыта или ученик не пользуется мобильной сетью. Heartbeat вкладки следует показывать отдельным признаком.
 
+## GeekCodeBattle → Guard
+
+Отдельный Bearer JWT HS256 с `GUARD_BATTLE_SERVICE_SECRET`: `sub:"geekcodebattle", aud:"guard:battles", iat, exp` (до 60 секунд). Базовый путь `/internal/battles/network`. Ключ GeekExam не даёт доступ к этому API; ограничения двух сервисов хранятся отдельно.
+
+- `POST /rooms`: `{actor_id}` → доступные преподавателю кабинеты, `items:[{id,name}]`.
+- `POST /proofs/start`: `{actor_id,room_id,user_id,battle_id,client_id,router_id?}`. `battle_id` — UUID батла, остальные идентификаторы пользователя — целые Coding Projects ID. Возвращает `state,items:[{id,url,token}]`. Выбираются LAN endpoints роутеров с ученическим сегментом `exam`. Браузерный origin берётся из `GUARD_BATTLE_ORIGIN`.
+- `POST /proofs/consume`: те же поля без `router_id`, плюс `proof_id,restriction`. При первом входе `restriction:{}`, далее `{id,device_id,router_id}` из предыдущего ответа. Подтверждение одноразовое, действует 45 секунд. Агент подтверждает фактического LAN-клиента, Guard требует существующую сетевую авторизацию этого пользователя, свежую ассоциацию и сегмент устройства с именем `exam` и назначением `student`. `observe` и неподтверждённая политика не открывают допуск. 409 `restriction_pending` можно повторять с тем же подтверждением до истечения срока. Ответ совпадает с допуском GeekExam, включая `restriction_id`.
+- `POST /restrictions/sync`: `{renew:[...],release:[...]}`, до 200 ID в каждом массиве. Меняет только ранее выданные ограничения CodeBattle. Аренда длится три минуты. Продление или снятие не меняет ограничения GeekExam, других батлов и ручные правила кабинета.
+
+Перед обновлением существующей базы выполните `rtk proxy flask --app guard_service:create_app upgrade-battle-schema`; операция добавляет таблицу `battle_restriction` и nullable-поле `browser_proof.battle_id`. В конфигурации LAN-агента добавьте origin Battle в `browser_proof.allowed_origins`. В качестве доказательства сети нельзя передавать внешний IP браузера или выбирать произвольную сессию пользователя.
+
 ## Агент → Guard
 
 `POST /agent/enroll`, без machine key: `{code}`. Возвращает `{router_id,token}` ровно для одного роутера. Новый enrollment отзывает старый ключ и привязки. После этого `/agent/sync` и `/agent/report` требуют `Authorization: Bearer <opaque token>`. На сервере хранится хеш ключа, на агенте — файл 0600.

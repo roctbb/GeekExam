@@ -3,10 +3,10 @@ from datetime import timedelta
 
 from flask import jsonify
 
-from .exam_presence import exam_presence
-from .models import db, Device, ExamRestriction, PolicySnapshot, Router, Segment
+from .exam_presence import exam_presence, battle_presence, network_service
+from .models import db, BattleRestriction, Device, ExamRestriction, PolicySnapshot, Router, Segment
 from .policy import parse_time
-from .security import ApiError, body, machine_user, now, text
+from .security import ApiError, body, now, text
 
 LEASE = timedelta(minutes=3)
 
@@ -31,11 +31,14 @@ def restrict_proved_device(proof, router, device, expected):
     if expected and (expected['device_id'], expected['router_id']) != (device.id, router.id):
         raise ApiError('different_device', 409)
     segment = db.session.get(Segment, device.segment_id)
+    if proof.scope == 'battle' and segment.name.lower() != 'exam':
+        raise ApiError('exam_network_required', 403)
     if router.mode != 'enforce' or not router.capabilities.get('ipv4_filter') or segment.purpose != 'student':
         raise ApiError('enforcement_unavailable', 409)
 
-    row = db.session.scalar(db.select(ExamRestriction).where(
-        ExamRestriction.test_id == proof.target_id, ExamRestriction.user_id == proof.user_id).with_for_update())
+    model = BattleRestriction if proof.scope == 'battle' else ExamRestriction
+    target = {'battle_id': proof.battle_id} if proof.scope == 'battle' else {'test_id': proof.target_id}
+    row = db.session.scalar(db.select(model).filter_by(**target, user_id=proof.user_id).with_for_update())
     at = now()
     if row and row.expires_at <= at and not expected:
         db.session.delete(row)
@@ -50,7 +53,7 @@ def restrict_proved_device(proof, router, device, expected):
     if row and row.device_id != device.id:
         raise ApiError('different_device', 409)
     if not row:
-        row = ExamRestriction(id=proof.id, test_id=proof.target_id, user_id=proof.user_id,
+        row = model(id=proof.id, **target, user_id=proof.user_id,
                               device_id=device.id, expires_at=at + LEASE, minimum_revision=router.desired_revision + 1)
         db.session.add(row)
         router.desired_revision += 1
@@ -67,10 +70,9 @@ def restrict_proved_device(proof, router, device, expected):
 
 
 @exam_presence.post('/restrictions/sync')
+@battle_presence.post('/restrictions/sync')
 def sync_restrictions():
-    claims = machine_user('EXAM_SERVICE_SECRET', 'guard:exams')
-    if claims['sub'] != 'geekexam':
-        raise ApiError('unauthorized_service', 401)
+    model = BattleRestriction if network_service() == 'battle' else ExamRestriction
     data = body({'renew', 'release'}, {'renew', 'release'})
     for ids in data.values():
         if not isinstance(ids, list) or len(ids) > 200:
@@ -80,11 +82,11 @@ def sync_restrictions():
     release = set(data['release'])
     ids = release.union(data['renew'])
     # Take router locks in the same order as policy compilation and proof consumption.
-    routers = db.session.scalars(db.select(Router).join(Device).join(ExamRestriction).where(
-        ExamRestriction.id.in_(ids)).order_by(Router.id).with_for_update(of=Router)).unique().all()
+    routers = db.session.scalars(db.select(Router).join(Device).join(model).where(
+        model.id.in_(ids)).order_by(Router.id).with_for_update(of=Router)).unique().all()
     changed = set()
     at = now()
-    for row in db.session.scalars(db.select(ExamRestriction).where(ExamRestriction.id.in_(ids)).with_for_update()):
+    for row in db.session.scalars(db.select(model).where(model.id.in_(ids)).with_for_update()):
         router_id = db.session.get(Device, row.device_id).router_id
         if row.id in release:
             db.session.delete(row)

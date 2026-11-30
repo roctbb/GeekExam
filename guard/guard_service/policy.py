@@ -2,7 +2,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 
-from .models import (db, Device, DeviceOverride, ExamRestriction, NetworkSession, PolicySnapshot,
+from .models import (db, BattleRestriction, Device, DeviceOverride, ExamRestriction, NetworkSession, PolicySnapshot,
                      Restriction, Room, Segment, StudentRule, User)
 
 
@@ -50,14 +50,18 @@ def choices_for(device, router):
     from .security import now
     until = db.session.scalar(db.select(db.func.max(ExamRestriction.expires_at)).where(
         ExamRestriction.device_id == device.id, ExamRestriction.expires_at > now()))
+    battle_until = db.session.scalar(db.select(db.func.max(BattleRestriction.expires_at)).where(
+        BattleRestriction.device_id == device.id, BattleRestriction.expires_at > now()))
+    until = max(filter(None, (until, battle_until)), default=None)
+    reason = 'Честный режим CodeBattle' if battle_until else 'Строгий режим GeekExam'
     if until:
         if net_session:
             user = db.session.get(User, net_session.user_id)
             choices.append({"profile": "platform_only", "when": "always", "requires_session": True,
                             "expires_at": stamp(min(until, net_session.expires_at, user.role_expires_at)),
-                            "reason": "Строгий режим GeekExam"})
+                            "reason": reason})
         choices.append({"profile": "bootstrap", "when": "always", "requires_session": False,
-                        "expires_at": stamp(until), "exam_until": stamp(until), "reason": "Строгий режим GeekExam"})
+                        "expires_at": stamp(until), "exam_until": stamp(until), "reason": reason})
     override = db.session.get(DeviceOverride, device.id)
     if override:
         choices.append({"profile": "full", "when": "always", "expires_at": stamp(override.expires_at),

@@ -1,7 +1,7 @@
 """Authenticated, classroom-scoped network evidence for GeekExam."""
 from datetime import timedelta
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request
 
 from .models import db, AuditEvent, Device, NetworkSession, Room, Router, StudentRoom, TeacherRoom, User
 from .policy import active_session, parse_time, stamp
@@ -9,14 +9,22 @@ from .routes import authorize_room, is_fresh
 from .security import ApiError, body, integer, machine_user, now, text
 
 exam_presence = Blueprint("exam_presence", __name__, url_prefix="/api/v1/internal/exams/network")
+battle_presence = Blueprint("battle_presence", __name__, url_prefix="/api/v1/internal/battles/network")
 KINDS = {"network.device_disconnected", "network.device_reconnected", "network.binding_changed", "network.source_lost",
          "network.source_recovered", "network.agent_restarted"}
 
 
-def actor(data):
-    claims = machine_user("EXAM_SERVICE_SECRET", "guard:exams")
-    if claims["sub"] != "geekexam":
+def network_service():
+    battle = request.blueprint == 'battle_presence'
+    claims = machine_user('BATTLE_SERVICE_SECRET' if battle else 'EXAM_SERVICE_SECRET',
+                          'guard:battles' if battle else 'guard:exams')
+    if claims['sub'] != ('geekcodebattle' if battle else 'geekexam'):
         raise ApiError("unauthorized_service", 401)
+    return 'battle' if battle else 'exam'
+
+
+def actor(data):
+    network_service()
     user = db.session.get(User, integer(data.get("actor_id")))
     if not user or user.role not in {"teacher", "admin"} or user.role_expires_at <= now():
         raise ApiError("forbidden", 403)
@@ -64,6 +72,7 @@ def health(router):
 
 
 @exam_presence.post("/rooms")
+@battle_presence.post("/rooms")
 def rooms():
     data = body({"actor_id", "room_id", "user_id"}, {"actor_id"})
     user = actor(data)

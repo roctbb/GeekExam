@@ -3,14 +3,15 @@ from datetime import timedelta
 import ipaddress
 import secrets
 from urllib.parse import urlsplit
+from uuid import UUID
 
-from flask import Blueprint, current_app, jsonify
+from flask import Blueprint, current_app, jsonify, request
 
-from .models import db, BrowserProof, LocalProofEndpoint, Device, NetworkSession, Router, StudentRoom, User
+from .models import db, BrowserProof, LocalProofEndpoint, Device, NetworkSession, Router, Segment, StudentRoom, User
 from .security import ApiError, authenticated, body, digest, integer, now, text
 from .routes import authorize_room, audit, is_fresh
 from .agents import authenticate_agent
-from .exam_presence import actor, exam_presence
+from .exam_presence import actor, exam_presence, battle_presence
 from .exam_restrictions import restrict_proved_device
 from .policy import active_session, stamp
 
@@ -34,7 +35,7 @@ def https_origin(value):
         # A DNS name must resolve to the private LAN endpoint on student devices.
         if parsed.hostname in {'localhost'}:
             raise ApiError('local_endpoint_required')
-    if value.rstrip('/') in {current_app.config['PUBLIC_URL'].rstrip('/'), current_app.config['EXAM_ORIGIN']}:
+    if value.rstrip('/') in {current_app.config['PUBLIC_URL'].rstrip('/'), current_app.config['EXAM_ORIGIN'], current_app.config['BATTLE_ORIGIN']}:
         raise ApiError('separate_lan_origin_required')
     return value.rstrip('/')
 
@@ -71,6 +72,17 @@ def endpoint_set(router_id):
 
 
 def proof_target(data):
+    if request.blueprint == 'battle_presence':
+        if any(key in data for key in ('test_id', 'attempt_id', 'require_authorized')):
+            raise ApiError('invalid_proof_target')
+        try:
+            if str(UUID(data.get('battle_id'))) != data['battle_id']:
+                raise ValueError()
+        except (ValueError, TypeError, AttributeError):
+            raise ApiError('invalid_proof_target') from None
+        return 'battle', 0
+    if 'battle_id' in data:
+        raise ApiError('invalid_proof_target')
     if 'test_id' in data:
         if 'attempt_id' in data or 'require_authorized' in data:
             raise ApiError('invalid_proof_target')
@@ -82,8 +94,9 @@ def proof_target(data):
 
 
 @exam_presence.post('/proofs/start')
+@battle_presence.post('/proofs/start')
 def start():
-    data = body({'actor_id', 'room_id', 'user_id', 'attempt_id', 'test_id', 'require_authorized', 'client_id', 'router_id'},
+    data = body({'actor_id', 'room_id', 'user_id', 'attempt_id', 'test_id', 'battle_id', 'require_authorized', 'client_id', 'router_id'},
                 {'actor_id', 'room_id', 'user_id', 'client_id'})
     teacher = actor(data)
     room = authorize_room(text(data['room_id'], 36), teacher)
@@ -94,10 +107,11 @@ def start():
         raise ApiError('forbidden',403)
     scope, target_id = proof_target(data)
     client_id = text(data['client_id'], 36)
-    if scope == 'test':
+    if scope in {'test', 'battle'}:
         db.session.execute(db.select(User.id).where(User.id == user.id).with_for_update()).scalar_one()
         rounds = db.session.scalar(db.select(db.func.count(db.distinct(BrowserProof.client_id))).where(
             BrowserProof.user_id == user.id, BrowserProof.scope == scope, BrowserProof.target_id == target_id,
+            BrowserProof.battle_id == data.get('battle_id'),
             BrowserProof.expires_at > now(), BrowserProof.consumed_at.is_(None),
         ))
         if rounds >= 8:
@@ -109,6 +123,9 @@ def start():
     if active:
         return jsonify(state='wait', retry_after_seconds=45, items=[])
     query = db.select(LocalProofEndpoint).join(Router).where(Router.room_id == room.id, LocalProofEndpoint.enabled.is_(True))
+    if scope == 'battle':
+        query = query.where(db.exists().where(Segment.router_id == Router.id,
+                            db.func.lower(Segment.name) == 'exam', Segment.purpose == 'student'))
     if 'router_id' in data:
         query = query.where(Router.id == text(data['router_id'], 36))
     endpoints = db.session.scalars(query.order_by(Router.id).limit(5)).all()
@@ -122,7 +139,8 @@ def start():
         token = secrets.token_urlsafe(32)
         row = BrowserProof(token_digest=digest(token), room_id=room.id, router_id=router.id, user_id=user.id,
             actor_id=teacher.id, target_id=target_id, scope=scope, client_id=client_id,
-            browser_origin=current_app.config['EXAM_ORIGIN'],
+            battle_id=data.get('battle_id'),
+            browser_origin=current_app.config['BATTLE_ORIGIN' if scope == 'battle' else 'EXAM_ORIGIN'],
             endpoint_origin=endpoint.origin, expires_at=now()+timedelta(seconds=45))
         db.session.add(row); db.session.flush()
         items.append({'id':row.id, 'token':token, 'url':endpoint.origin+'/v1/browser-proof'})
@@ -178,6 +196,10 @@ def complete():
     if len(devices) != 1:
         raise ApiError('unique_lan_device_required', 409)
     device = devices[0]
+    if row.scope == 'battle':
+        segment = db.session.get(Segment, device.segment_id)
+        if segment.purpose != 'student' or segment.name.lower() != 'exam':
+            raise ApiError('exam_network_required', 403)
     if device.observation_uncertain:
         raise ApiError('fresh_observation_required', 409)
     if data['mac'] != device.mac or data['epoch'] != device.epoch:
@@ -210,8 +232,9 @@ def complete():
 
 
 @exam_presence.post('/proofs/consume')
+@battle_presence.post('/proofs/consume')
 def consume():
-    data = body({'actor_id', 'room_id', 'user_id', 'attempt_id', 'test_id', 'require_authorized', 'client_id', 'proof_id', 'restriction'},
+    data = body({'actor_id', 'room_id', 'user_id', 'attempt_id', 'test_id', 'battle_id', 'require_authorized', 'client_id', 'proof_id', 'restriction'},
                 {'actor_id', 'room_id', 'user_id', 'client_id', 'proof_id'})
     teacher = actor(data)
     room = authorize_room(text(data['room_id'], 36), teacher)
@@ -225,9 +248,9 @@ def consume():
         room.id, integer(data['user_id']), scope, target_id, text(data['client_id'], 36)
     ):
         raise ApiError('invalid_proof', 403)
-    if row.actor_id != teacher.id:
+    if row.actor_id != teacher.id or row.battle_id != data.get('battle_id'):
         raise ApiError('proof_authority_changed',403)
-    if row.expires_at <= now() or not row.completed_at or (scope == 'test' and row.consumed_at):
+    if row.expires_at <= now() or not row.completed_at or (scope in {'test', 'battle'} and row.consumed_at):
         raise ApiError('proof_not_ready', 409)
     user = db.session.get(User,row.user_id)
     if not user or user.role_expires_at <= now():
@@ -242,8 +265,10 @@ def consume():
     if scope != 'attempt' and session.method == 'browser_lan_proof':
         raise ApiError('device_not_authorized', 409)
     restriction_id = None
+    if scope == 'battle' and 'restriction' not in data:
+        raise ApiError('strict_student_test_required', 403)
     if 'restriction' in data:
-        if scope != 'test' or user.role != 'student':
+        if scope not in {'test', 'battle'} or user.role != 'student':
             raise ApiError('strict_student_test_required', 403)
         restriction_id = restrict_proved_device(row, router, device, data['restriction'])
     row.consumed_at = row.consumed_at or now()

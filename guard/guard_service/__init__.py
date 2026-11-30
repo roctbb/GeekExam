@@ -26,6 +26,8 @@ def create_app(settings=None):
         CP_SERVICE_SECRET=os.getenv("GUARD_CP_SERVICE_SECRET"),
         EXAM_SERVICE_SECRET=os.getenv("GUARD_EXAM_SERVICE_SECRET"),
         EXAM_ORIGIN=os.getenv("GUARD_EXAM_ORIGIN", "https://exam.geekclass.ru"),
+        BATTLE_SERVICE_SECRET=os.getenv("GUARD_BATTLE_SERVICE_SECRET"),
+        BATTLE_ORIGIN=os.getenv("GUARD_BATTLE_ORIGIN", "https://battle.geekclass.ru"),
         LAN_PROXY_ROUTERS=set(filter(None, os.getenv("GUARD_LAN_PROXY_ROUTERS", "").split(','))),
         ROLE_TTL_SECONDS=900, PRESENCE_TTL_SECONDS=20, NOW=utcnow,
         SESSION_COOKIE_NAME="guard_session", SESSION_COOKIE_HTTPONLY=True,
@@ -62,8 +64,9 @@ def create_app(settings=None):
     app.register_blueprint(proof_api)
     from .network_login import network_login
     app.register_blueprint(network_login)
-    from .exam_presence import exam_presence
+    from .exam_presence import exam_presence, battle_presence
     app.register_blueprint(exam_presence)
+    app.register_blueprint(battle_presence)
     from .cli import register
     register(app)
 
@@ -151,5 +154,15 @@ def create_app(settings=None):
         with db.engine.begin() as connection:
             NetworkLogin.__table__.create(connection, checkfirst=True)
         print('Network login schema ready (additive only)')
+
+    @app.cli.command('upgrade-battle-schema')
+    def upgrade_battle_schema():
+        from .models import BattleRestriction, BrowserProof
+        with db.engine.begin() as connection:
+            BattleRestriction.__table__.create(connection, checkfirst=True)
+            columns = inspect(connection).get_columns(BrowserProof.__tablename__)
+            if not any(column['name'] == 'battle_id' for column in columns):
+                connection.execute(db.text('ALTER TABLE browser_proof ADD COLUMN battle_id VARCHAR(36)'))
+        print('CodeBattle network schema ready (additive only)')
 
     return app
