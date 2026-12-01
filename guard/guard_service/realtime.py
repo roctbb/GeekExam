@@ -87,6 +87,17 @@ def discard_changes(session):
     session.info.pop('guard_events', None)
 
 
+def notification(subscription):
+    message = subscription.get_message(timeout=1)
+    if message:
+        # A classroom burst needs the latest snapshot once, rather than one
+        # SQL snapshot per queued notification and per waiting browser.
+        for _ in range(127):
+            if not subscription.get_message(timeout=0):
+                break
+    return message
+
+
 def register(app):
     from flask_sock import Sock
     from .agents import authenticate_agent
@@ -126,7 +137,7 @@ def register(app):
                         yield ': heartbeat\n\n'
                     if data.get('access_confirmed') or data['state'] == 'expired':
                         break
-                    subscription.get_message(timeout=1)
+                    notification(subscription)
             finally:
                 subscription.close()
                 db.session.remove()
@@ -155,7 +166,7 @@ def register(app):
         try:
             ws.send(json.dumps({'type': 'ready'}))
             while True:
-                message = subscription.get_message(timeout=1)
+                message = notification(subscription)
                 # Revalidate revoked credentials, without keeping row locks.
                 router = db.session.get(Router, router_id)
                 valid = router and router.token_digest == token_digest
