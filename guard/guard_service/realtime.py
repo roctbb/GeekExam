@@ -13,15 +13,16 @@ from .security import ApiError, authenticated
 GENERATION = 'guard:admission:generation:v1'
 
 
-def broker():
+def broker(stream=False):
     url = current_app.config.get('REALTIME_REDIS_URL')
     if not url:
         return None
     import redis
     clients = current_app.extensions.setdefault('guard_redis', {})
-    if url not in clients:
-        clients[url] = redis.Redis.from_url(url, decode_responses=True, socket_connect_timeout=.3, socket_timeout=3)
-    return clients[url]
+    key = (url, stream)
+    if key not in clients:
+        clients[key] = redis.Redis.from_url(url, decode_responses=True, socket_connect_timeout=.3, socket_timeout=3 if stream else .3)
+    return clients[key]
 
 
 def generation():
@@ -95,7 +96,7 @@ def register(app):
     @authenticated()
     def login_events(login_id):
         status_data(login_id)
-        client = broker()
+        client = broker(stream=True)
         if not client:
             raise ApiError('events_unavailable', 503)
         # A pupil cannot occupy all HTTP worker threads with idle streams.
@@ -144,7 +145,7 @@ def register(app):
         router = authenticate_agent()
         router_id, token_digest = router.id, router.token_digest
         db.session.rollback()
-        client = broker()
+        client = broker(stream=True)
         if not client:
             ws.close(reason='events_unavailable')
             return

@@ -30,13 +30,15 @@ class PolicyEvents:
             except Exception:
                 pass  # The five-second reconciliation loop remains operational.
             finally:
-                if self.socket:
-                    self.socket.close()
-                    self.socket = None
+                connection = self.socket
+                self.socket = None
+                if connection:
+                    connection.close()
             self.stopped.wait(5)
 
     def stop(self):
         self.stopped.set()
-        if self.socket:
-            self.socket.close()
+        connection = self.socket
+        if connection:
+            connection.close()
 
