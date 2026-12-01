@@ -80,9 +80,9 @@ class ExecutorIntegrationTests(unittest.TestCase):
 
     def result(self, run_id, points=1):
         return dict(execution_id=run_id, state='partially done', points=points, comment='1 из 2 тестов пройдено',
-            statistics=dict(tests_passed=points, tests_total=2, verdict='wrong_answer', details=[
-                dict(ok=True, input=transport.inline('1'), expected=transport.inline('2'), got=transport.inline('2')),
-                dict(ok=False, input=transport.inline('SECRET INPUT'), expected=transport.inline('SECRET EXPECTED'), got=transport.inline('SECRET ACTUAL'))]))
+            report=dict(passed=points, total=2, tests=[
+                dict(number=1, verdict='passed' if points >= 1 else 'wrong_answer', input=transport.inline('1'), expected=transport.inline('2'), actual=transport.inline('2')),
+                dict(number=2, verdict='passed' if points >= 2 else 'wrong_answer', input=transport.inline('SECRET INPUT'), expected=transport.inline('SECRET EXPECTED'), actual=transport.inline('SECRET ACTUAL'))]))
 
     def test_batch_recheck_preserves_grades_and_dispatches_after_commit(self):
         first = self.run_check()
@@ -148,6 +148,10 @@ class ExecutorIntegrationTests(unittest.TestCase):
         snapshot = self.signed('GET', f'/api/executor/executions/{run_id}/input')
         self.assertEqual(snapshot.status_code, 200)
         self.assertEqual(snapshot.json['task']['points'], 2)
+        self.assertEqual(snapshot.json['task']['test_mode'], 'io')
+        self.assertEqual(snapshot.json['task']['test_config']['comparison'], 'trimmed')
+        self.assertEqual(snapshot.json['task']['test_config']['tests'][1]['output']['text'], 'SECRET EXPECTED')
+        self.assertFalse(snapshot.json['task']['test_config']['tests'][1]['is_public'])
         self.assertEqual(snapshot.json['files'][0]['artifact']['text'], 'print(2)')
         body = self.result(run_id)
         for _ in range(2): self.assertEqual(self.signed('POST', f'/api/executor/executions/{run_id}/result', body).status_code, 200)
@@ -231,7 +235,7 @@ class ExecutorIntegrationTests(unittest.TestCase):
         self.assertEqual(response.json, {'missing': [digest]})
         self.assertEqual(self.signed('PUT', '/api/executor/test-artifacts/' + digest, purpose='test-artifact-upload', raw=b'OUTPUT' * 20000).status_code, 200)
         result = self.result(run_id)
-        result['statistics']['details'][1]['got'] = dict(type='blob', blob_id=digest, sha256=digest, bytes=120000, truncated=False)
+        result['report']['tests'][1]['actual'] = dict(type='blob', blob_id=digest, sha256=digest, bytes=120000, truncated=False)
         self.assertEqual(self.signed('POST', f'/api/executor/executions/{run_id}/result', result).status_code, 200)
         download = f'/api/executions/{run_id}/artifacts/{digest}'
         self.assertEqual(self.client().get(download).status_code, 403)
@@ -314,16 +318,65 @@ class ExecutorIntegrationTests(unittest.TestCase):
     def test_compilation_error_is_visible_and_retry_creates_a_new_run(self):
         with self.app.app_context():db.session.get(Attempt,1).finished_at=None;db.session.commit()
         run_id=self.run_check(intermediate=True)
-        value=self.result(run_id,0);value['statistics'].update(verdict='compilation_error')
-        value['statistics']['details'][0].update(error_type='compilation_error',error=transport.inline("main.cpp: expected ';'"))
+        value=self.result(run_id,0)
+        value['report']['tests'][0].update(verdict='compilation_error',error=transport.inline("main.cpp: expected ';'"))
+        value['report']['tests'][1].update(verdict='skipped',actual=None)
         self.assertEqual(self.signed('POST',f'/api/executor/executions/{run_id}/result',value).status_code,200)
         snapshot=self.client().get(f'/api/executions/{run_id}').json
         self.assertIn("expected ';'",snapshot['comment'])
-        self.assertEqual(snapshot['statistics']['verdict'],'compilation_error')
+        self.assertEqual(snapshot['report']['tests'][0]['verdict'],'compilation_error')
         with self.app.app_context():self.assertIsNone(db.session.get(Answer,1).points)
         response=self.client().post('/api/answers/1/check')
         self.assertEqual(response.status_code,200)
         self.assertNotEqual(response.json['executions'][0]['execution_id'],run_id)
+
+    def test_skipped_tests_remain_distinct_and_hide_private_fixtures(self):
+        run_id = self.run_check()
+        value = self.result(run_id, 0)
+        value['report']['tests'][0]['verdict'] = 'wrong_answer'
+        value['report']['tests'][1].update(verdict='skipped', actual=None)
+        self.assertEqual(self.signed('POST', f'/api/executor/executions/{run_id}/result', value).status_code, 200)
+        result = self.client().get(f'/api/executions/{run_id}').json
+        self.assertEqual(result['report']['tests'][1], dict(number=2, verdict='skipped', is_public=False))
+        self.assertIn('Не проверялось', result['comment'])
+        self.assertNotIn('SECRET', json.dumps(result))
+
+    def test_retired_statistics_format_is_rejected_for_new_results(self):
+        run_id = self.run_check()
+        value = self.result(run_id)
+        value['statistics'] = dict(tests_passed=1, tests_total=2)
+        del value['report']
+        self.assertEqual(self.signed('POST', f'/api/executor/executions/{run_id}/result', value).status_code, 422)
+
+    def test_legacy_saved_result_remains_readable_with_private_data_hidden(self):
+        run_id = self.run_check()
+        with self.app.app_context():
+            run = db.session.get(ExecutionRun, run_id)
+            snapshot = copy.deepcopy(run.snapshot)
+            snapshot['task']['test_config']['tests'] = [dict(hidden=False), dict(hidden=True)]
+            run.snapshot = snapshot
+            run.result = dict(comment='Old result', statistics=dict(tests_passed=1, tests_total=2, details=[
+                dict(ok=True, got=transport.inline('PUBLIC ACTUAL')),
+                dict(ok=False, got=transport.inline('SECRET ACTUAL'))]))
+            db.session.commit()
+        result = self.client().get(f'/api/executions/{run_id}')
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json['report']['tests'][0]['actual']['text'], 'PUBLIC ACTUAL')
+        self.assertNotIn('SECRET', result.text)
+
+    def test_io_snapshot_converts_global_and_individual_millisecond_limits(self):
+        with self.app.app_context():
+            question = db.session.get(Question, 1)
+            cfg = copy.deepcopy(question.check_config)
+            cfg.update(time_limit_ms=500, time_limit=5)
+            cfg['tests'][0]['time_limit_ms'] = 150
+            cfg['tests'][1]['time_limit'] = 1.5
+            question.check_config = cfg
+            db.session.commit()
+        run_id = self.run_check()
+        config = self.signed('GET', f'/api/executor/executions/{run_id}/input').json['task']['test_config']
+        self.assertEqual(config['time_limit'], 0.5)
+        self.assertEqual([test['time_limit'] for test in config['tests']], [0.15, 1.5])
 
     def test_finished_and_intermediate_results_cannot_overwrite_teacher_grade(self):
         run_id=self.run_check();value=self.result(run_id)

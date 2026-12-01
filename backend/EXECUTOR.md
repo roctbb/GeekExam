@@ -35,8 +35,15 @@ Celery worker и beat: повторная отправка outbox каждую �
 `check_config`: `lang`, `allowed_languages`, `submission_modes`
 (`text/code/files/project/repository`), `allowed_extensions`, `entrypoint`,
 `max_files` (до 100), `max_file_bytes/max_total_bytes` (до 50 MiB).
-Для `docker`: `tests` (1..200, `input/expected/hidden/name`, лимит до 30 секунд),
-Python, C++ или Brainfuck. Для `ai`: `prompt/private_instructions`,
+Для `docker`: Python, C++ или Brainfuck, `tests` (1..200, `input/expected/hidden/name`,
+лимит до 30 секунд), включая `time_limit_ms` и индивидуальные лимиты.
+Редактор сохраняет прежний формат.
+Адаптер передаёт GeekExecutor единый `test_mode=io`: `input/output/is_public`,
+лимиты в секундах и `comparison=trimmed`. Результат читается из общего `report.tests`
+с полями `verdict`, `expected`, `actual`. Открытые тесты запускаются первыми;
+после первого непройденного остальные отмечаются «Не проверялось». Данные закрытых
+тестов доступны только преподавателю. `external` и `statistics.details` больше не используются.
+Для `ai`: `prompt/private_instructions`,
 `reference_answer`, `gpt_model`. Файлы и текст допустимо комбинировать.
 `score_step` сохраняет дробные оценки: для тестов исполнитель возвращает
 число пройденных, платформа нормализует по замороженному максимуму; AI

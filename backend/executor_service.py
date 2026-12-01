@@ -82,11 +82,15 @@ def make_snapshot(run_id, submission_id, answer, question, attempt):
         prepared = []
         for test in tests:
             if not isinstance(test, dict): raise ValueError('Invalid test')
-            row = deepcopy(test)
-            row['input'] = transport.inline(str(test.get('input', '')))
-            row['expected'] = transport.inline(str(test.get('expected', '')))
+            row = dict(input=transport.inline(str(test.get('input', ''))),
+                       output=transport.inline(str(test.get('expected', ''))),
+                       is_public=not bool(test.get('hidden', False)))
+            if test.get('name'): row['name'] = test['name']
+            if 'time_limit_ms' in test: row['time_limit'] = test['time_limit_ms'] / 1000
+            elif 'time_limit' in test: row['time_limit'] = test['time_limit']
             prepared.append(row)
-        cfg['tests'] = prepared
+        test_config = dict(tests=prepared, comparison='trimmed', scoring='proportional',
+                           time_limit=cfg['time_limit_ms'] / 1000 if 'time_limit_ms' in cfg else cfg.get('time_limit', 5))
         points = len(tests)
         check_type = 'tests'
         instructions = ''
@@ -101,7 +105,7 @@ def make_snapshot(run_id, submission_id, answer, question, attempt):
                 course_id=attempt.test_id, language=language, files=files,
                 answer=dict(mode=mode, text=value.get('text', '')),
                 task=dict(name=question.title, language=language, points=points, public_text=question.body or '',
-                          check_type=check_type, test_mode='external', test_config=cfg,
+                          check_type=check_type, test_mode='io', test_config=test_config if check_type == 'tests' else cfg,
                           private_instructions=instructions, reference_answer=cfg.get('reference_answer', ''),
                           gpt_model=cfg.get('gpt_model'), entrypoint=cfg.get('entrypoint'), task_files=attachments),
                 grading=dict(max_points=question.max_points, score_step=score_step(cfg), check_type=question.check_type),
@@ -241,16 +245,36 @@ def validate_fields(value):
         for item in value: validate_fields(item)
 
 
+def saved_report(result):
+    """Read historical stored results without accepting the retired API format."""
+    if 'report' in result: return result['report']
+    statistics = result.get('statistics', {})
+    tests = []
+    for index, detail in enumerate(statistics.get('details', [])):
+        row = dict(number=index + 1, verdict='passed' if detail.get('ok') else detail.get('error_type') or 'wrong_answer',
+                   **{key: detail[key] for key in ('input', 'expected', 'error') if key in detail})
+        if 'got' in detail: row['actual'] = detail['got']
+        tests.append(row)
+    return dict(passed=statistics.get('tests_passed', 0), total=statistics.get('tests_total', 0), tests=tests)
+
+
+def is_public_test(test):
+    return test.get('is_public', not test.get('hidden', False))
+
+
 def public_comment(result, snapshot):
     if snapshot['grading']['check_type'] != 'docker': return result['comment'].replace('\0', '')
-    statistics = result.get('statistics', {})
+    report = saved_report(result)
     tests = snapshot['task']['test_config']['tests']
-    lines = [result['comment']]
-    for index, detail in enumerate(statistics.get('details', [])):
+    lines = [f"{report.get('passed', 0)} из {report.get('total', len(tests))} тестов пройдено"]
+    labels = {'passed': 'пройден', 'skipped': 'Не проверялось', 'wrong_answer': 'неверный ответ',
+              'compilation_error': 'ошибка компиляции', 'runtime_error': 'ошибка выполнения',
+              'time_limit_exceeded': 'превышено время', 'output_limit_exceeded': 'превышен вывод', 'error': 'ошибка проверки'}
+    for index, detail in enumerate(report.get('tests', [])):
         if not isinstance(detail, dict) or index >= len(tests): break
-        verdict = 'пройден' if detail.get('ok') else detail.get('error_type') or 'неверный ответ'
+        verdict = labels.get(detail.get('verdict'), 'ошибка проверки')
         lines.append(f'{index + 1}. {tests[index].get("name", "Тест " + str(index + 1))}: {verdict}')
-        if (not tests[index].get('hidden') or detail.get('error_type') == 'compilation_error') and detail.get('error'):
+        if (is_public_test(tests[index]) or detail.get('verdict') == 'compilation_error') and detail.get('error'):
             field = detail['error']
             if isinstance(field, dict) and field.get('type') == 'inline': lines.append(field['text'][:8000])
     return '\n'.join(lines).replace('\0', '')[:200000]
@@ -271,19 +295,32 @@ def accept_result(run_id, value, digest):
             or not isinstance(value.get('comment'), str) or len(value['comment'].encode()) > 200000):
         abort(422)
     validate_fields(value)
+    if run.snapshot['task']['check_type'] == 'tests' and value['state'] != 'execution error':
+        report = value.get('report', {})
+        if not isinstance(report, dict): abort(422, 'Invalid IO report')
+        tests = report.get('tests', [])
+        total = len(run.snapshot['task']['test_config']['tests'])
+        verdicts = {'passed', 'wrong_answer', 'skipped', 'compilation_error', 'runtime_error',
+                    'time_limit_exceeded', 'output_limit_exceeded', 'error'}
+        if (not isinstance(tests, list) or len(tests) != total or report.get('total') != total
+                or any(not isinstance(test, dict) or test.get('number') != index + 1 or test.get('verdict') not in verdicts
+                       for index, test in enumerate(tests))
+                or report.get('passed') != sum(test['verdict'] == 'passed' for test in tests)
+                or report.get('passed') != value['points']):
+            abort(422, 'Invalid IO report')
     run.result = value
     run.result_hash = digest
     run.finished_at = datetime.utcnow()
     run.state = 'error' if value['state'] == 'execution error' else 'completed'
-    run.progress = dict(phase=run.state, completed=value.get('statistics', {}).get('tests_total', 0),
-                        total=value.get('statistics', {}).get('tests_total', 0))
+    run.progress = dict(phase=run.state, completed=value.get('report', {}).get('total', 0),
+                        total=value.get('report', {}).get('total', 0))
     payload = None
     if (answer and attempt and answer.latest_execution_id == run.id and answer.check_state == 'checking'
             and answer_fingerprint(answer.value) == run.fingerprint):
         cfg = run.snapshot['grading']
         points = round_points(cfg['max_points'] * value['points'] / maximum if maximum else 0, cfg)
-        statistics = value.get('statistics', {})
-        error = value['state'] == 'execution error' or statistics.get('verdict') == 'compilation_error'
+        error = value['state'] == 'execution error' or any(test.get('verdict') == 'compilation_error'
+                                                        for test in value.get('report', {}).get('tests', []))
         comment = public_comment(value, run.snapshot)
         if attempt.finished_at:
             if value['state'] != 'execution error': answer.points = 0 if error else points
@@ -322,16 +359,19 @@ def run_view(run, user_id, teacher=False):
         if repository.get('archive'): value['repository']['archive'] = repository['archive']
     if run.result:
         value['comment'] = public_comment(run.result, run.snapshot)
-        statistics = run.result.get('statistics', {})
-        value['statistics'] = {k: statistics.get(k) for k in ('tests_passed', 'tests_total', 'verdict', 'error_type')}
+        report = saved_report(run.result)
+        value['report'] = {k: report.get(k) for k in ('passed', 'total')}
         tests = run.snapshot['task'].get('test_config', {}).get('tests', [])
         details = []
-        for index, item in enumerate(statistics.get('details', [])):
-            row = dict(number=index + 1, ok=item.get('ok', False), error_type=item.get('error_type'))
-            if teacher or (index < len(tests) and not tests[index].get('hidden')):
-                row.update({key: item[key] for key in ('input', 'expected', 'got', 'error') if key in item})
+        for index, item in enumerate(report.get('tests', [])):
+            public = index < len(tests) and is_public_test(tests[index])
+            row = dict(number=index + 1, verdict=item.get('verdict'), is_public=public)
+            if teacher or public:
+                row.update({key: item[key] for key in ('input', 'expected', 'actual', 'error') if key in item})
+            elif item.get('verdict') == 'compilation_error':
+                row['error'] = item.get('error')
             details.append(row)
-        value['statistics']['details'] = details
+        value['report']['tests'] = details
         if teacher:
             value['result'] = run.result
             value['configuration'] = run.snapshot['task']

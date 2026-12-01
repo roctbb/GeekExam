@@ -15,10 +15,10 @@
         </details>
         <pre v-if="run.comment" class="ge-code">{{ run.comment }}</pre>
       </template>
-      <div v-if="run.statistics?.details?.length">
-        <h6>Тесты: {{ run.statistics.tests_passed }} из {{ run.statistics.tests_total }}</h6>
-        <details v-for="test in run.statistics.details" :key="test.number" class="border-top py-2">
-          <summary>Тест {{ test.number }} · {{ test.ok ? 'Пройден' : verdicts[test.error_type] || 'Неверный ответ' }}<span v-if="!test.input" class="text-muted"> · скрытый</span></summary>
+      <div v-if="run.report?.tests?.length">
+        <h6>Тесты: {{ run.report.passed }} из {{ run.report.total }}</h6>
+        <details v-for="test in run.report.tests" :key="test.number" class="border-top py-2">
+          <summary>Тест {{ test.number }} · {{ verdicts[test.verdict] || 'Ошибка проверки' }}<span v-if="!test.is_public" class="text-muted"> · скрытый</span></summary>
           <template v-for="(label,key) in fields" :key="key"><div v-if="test[key]" class="mt-2"><strong class="small">{{ label }}</strong>
             <pre v-if="test[key].type==='inline'" class="ge-code">{{ test[key].text || '(пусто)' }}</pre>
             <AttemptDownload v-else :url="test[key].download_url">Скачать · {{ test[key].bytes }} байт</AttemptDownload>
@@ -41,8 +41,8 @@ const props=defineProps({answerId:Number,executionId:String,showSource:{type:Boo
 const emit=defineEmits(['updated'])
 const run=ref(null),progress=ref(null),error=ref(''),history=ref([]),selected=ref(null)
 const phases={queued:'В очереди',preparing:'Подготовка файлов',compiling:'Компиляция',testing:'Проверка тестов',grading:'Оценка ИИ',publishing:'Сохранение результата',completed:'Проверка завершена',error:'Ошибка проверки'}
-const verdicts={compilation_error:'Ошибка компиляции',runtime_error:'Ошибка выполнения',timeout:'Превышено время',time_limit_exceeded:'Превышено время',output_limit_exceeded:'Превышен вывод'}
-const fields={input:'Ввод',expected:'Ожидается',got:'Получено',error:'Ошибка'}
+const verdicts={passed:'Пройден',wrong_answer:'Неверный ответ',skipped:'Не проверялось',compilation_error:'Ошибка компиляции',runtime_error:'Ошибка выполнения',time_limit_exceeded:'Превышено время',output_limit_exceeded:'Превышен вывод',error:'Ошибка проверки'}
+const fields={input:'Ввод',expected:'Ожидается',actual:'Получено',error:'Ошибка'}
 const phaseLabel=computed(()=>phases[progress.value?.phase || run.value?.state] || 'Проверяется')
 let stop=()=>{},generation=0,disposed=false
 const completed=new Set()

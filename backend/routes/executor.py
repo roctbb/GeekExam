@@ -145,8 +145,9 @@ def result_artifact(execution_id, digest):
         allowed.update(transport.artifact_ids(run.result))
     else:
         tests = run.snapshot['task'].get('test_config', {}).get('tests', [])
-        for index, detail in enumerate((run.result or {}).get('statistics', {}).get('details', [])):
-            if index < len(tests) and not tests[index].get('hidden'): allowed.update(transport.artifact_ids(detail))
+        for index, detail in enumerate(service.saved_report(run.result or {}).get('tests', [])):
+            if index < len(tests) and service.is_public_test(tests[index]): allowed.update(transport.artifact_ids(detail))
+            elif detail.get('verdict') == 'compilation_error': allowed.update(transport.artifact_ids(detail.get('error')))
     if digest not in allowed: abort(403)
     try: path = transport.artifact_path(digest)
     except ValueError: abort(404)

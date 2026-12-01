@@ -124,8 +124,8 @@ with app.app_context():
             public = student.get(exam_url + path, timeout=5)
             private = teacher.get(exam_url + path, timeout=5)
             assert public.status_code == private.status_code == 200
-            assert 'SECRET INPUT' not in public.text and 'expected' not in public.json()['statistics']['details'][1]
-            assert 'expected' in private.json()['statistics']['details'][1]
+            assert 'SECRET INPUT' not in public.text and 'expected' not in public.json()['report']['tests'][1]
+            assert 'expected' in private.json()['report']['tests'][1]
             download = public.json()['files'][0]['artifact']['download_url']
             assert student.get(exam_url + download, timeout=5).content == source
             with sqlite3.connect(temporary / 'exam.sqlite') as database:
