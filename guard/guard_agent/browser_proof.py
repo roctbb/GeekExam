@@ -73,6 +73,27 @@ def validated_settings(value):
 class ClassroomHTTPServer(ThreadingHTTPServer):
     request_queue_size = 64
 
+    def get_request(self):
+        # Handshake in the request thread: one slow pupil must not hold accept()
+        # for the whole classroom. Bound pre-authentication threads as well.
+        connection, address = super().get_request()
+        if not self.connections.acquire(blocking=False):
+            connection.close()
+            raise ConnectionAbortedError()
+        try:
+            connection.settimeout(12)
+            return self.tls_context.wrap_socket(connection, server_side=True, do_handshake_on_connect=False), address
+        except Exception:
+            connection.close()
+            self.connections.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.connections.release()
+
 
 class LanProofServer:
     def __init__(self, settings, cloud, observe, boot_id, resolve_peer=None, wake=None):
@@ -109,10 +130,13 @@ class LanProofServer:
                 self.send_header('Cache-Control','no-store')
                 self.send_header('Referrer-Policy','no-referrer')
                 self.send_header('X-Content-Type-Options','nosniff')
+                if hasattr(self, 'request_started'):
+                    self.send_header('Server-Timing', f'lan;dur={(time.monotonic()-self.request_started)*1000:.1f}')
                 origin = self.headers.get('Origin')
                 if origin in owner.settings['allowed_origins']:
                     self.send_header('Access-Control-Allow-Origin',origin)
                     self.send_header('Vary','Origin')
+                    self.send_header('Access-Control-Expose-Headers','Server-Timing')
                 if status == 204:
                     self.send_header('Access-Control-Allow-Methods','POST')
                     self.send_header('Access-Control-Allow-Headers','Content-Type')
@@ -137,6 +161,7 @@ class LanProofServer:
                 self.reply(405)
 
             def do_POST(self):
+                self.request_started = time.monotonic()
                 if not self.allowed():
                     diagnostic('lan_proof_origin_rejected')
                     self.reply(403);return
@@ -223,7 +248,8 @@ class LanProofServer:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(self.settings['cert'],self.settings['key'])
-        self.server.socket = context.wrap_socket(self.server.socket,server_side=True)
+        self.server.connections = threading.BoundedSemaphore(64)
+        self.server.tls_context = context
         self.cert_stamp = self.certificate_stamp()
         self.thread = threading.Thread(target=self.server.serve_forever,daemon=True,name='guard-lan-proof')
 
@@ -255,7 +281,7 @@ class LanProofServer:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(self.settings['cert'],self.settings['key'])
-        self.server.socket.context = context
+        self.server.tls_context = context
         self.cert_stamp = stamp
 
     def admit(self, peer, path):

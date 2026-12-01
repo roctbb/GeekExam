@@ -2,6 +2,7 @@ import ipaddress
 import json
 import ssl
 import subprocess
+import socket
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from unittest.mock import Mock
@@ -38,6 +39,32 @@ def test_production_listener_requires_private_bind_tls_and_explicit_student_subn
         with pytest.raises(RouterError):validated_settings({**config,**changes})
     key.chmod(0o644)
     with pytest.raises(RouterError,match='tls_key_must'):validated_settings(config)
+
+
+def test_stalled_tls_handshake_does_not_block_another_pupils_login(tls):
+    key, cert = tls
+    class Cloud:
+        def post(self, path, body):
+            return {'id': 'proved'}
+    settings = dict(listen='127.0.0.1', port=0, networks=[ipaddress.IPv4Network('127.0.0.0/24')],
+                    allowed_origins={'https://exam.test'}, cert=str(cert), key=str(key))
+    with patch('guard_agent.browser_proof.validated_settings', return_value=settings):
+        server = LanProofServer({}, Cloud(), lambda: [dict(ip='127.0.0.1', mac='02:00:00:00:00:01', epoch='current')], 'boot')
+    port = server.server.server_port
+    settings.update(host=f'127.0.0.1:{port}', listen='192.168.2.54', origin=f'https://127.0.0.1:{port}')
+    context = ssl.create_default_context(cafile=str(cert))
+    server.start()
+    stalled = socket.create_connection(('127.0.0.1', port), timeout=2)
+    try:
+        opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context))
+        request = Request(settings['origin'] + '/v1/browser-proof', data=json.dumps({'token': 'a'*43}).encode(),
+                          headers={'Origin': 'https://exam.test', 'Content-Type': 'application/json'})
+        with opener.open(request, timeout=2) as reply:
+            assert json.load(reply)['id'] == 'proved'
+    finally:
+        # Finish this handshake before closing, without a noisy TLS EOF in logs.
+        context.wrap_socket(stalled, server_hostname='127.0.0.1').close()
+        server.stop()
 
 
 def test_classroom_burst_completes_individual_tls_proofs_from_one_observation(tls):

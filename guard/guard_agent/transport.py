@@ -42,6 +42,9 @@ class GuardClient:
             raise RouterError("guard_requires_https_origin")
         self.origin, self.token, self.timeout = origin.rstrip("/"), token, timeout
         self.local = threading.local()
+        # Handler threads are short lived. Their independent Sessions share only
+        # urllib3's thread-safe connection pool, never mutable cookies/headers.
+        self.adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=32, pool_block=True, max_retries=0)
 
     def post(self, path, body):
         if path not in {"enroll", "sync", "report", "handover", "proofs/inspect", "proofs/complete", "network-login/inspect", "network-login/complete"}:
@@ -52,6 +55,8 @@ class GuardClient:
         if not hasattr(self.local, 'session'):
             self.local.session = requests.Session()
             self.local.session.trust_env = False
+            self.local.session.mount('https://', self.adapter)
+            self.local.session.mount('http://', self.adapter)
         try:
             with self.local.session.post(self.origin + '/api/v1/agent/' + path, json=body,
                     headers=headers, timeout=self.timeout, allow_redirects=False, stream=True) as response:

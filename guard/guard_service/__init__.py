@@ -75,6 +75,8 @@ def create_app(settings=None):
     @app.before_request
     def start_timing():
         g.guard_started = monotonic()
+        from uuid import uuid4
+        g.guard_request_id = uuid4().hex
 
     from .cli import register
     register(app)
@@ -97,6 +99,7 @@ def create_app(settings=None):
     @app.after_request
     def headers(response):
         response.headers.add("Server-Timing", f"guard;dur={(monotonic()-getattr(g, 'guard_started', monotonic()))*1000:.1f}")
+        response.headers['X-Request-ID'] = getattr(g, 'guard_request_id', '')
         if request.path.startswith("/assets/"):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         response.headers["X-Content-Type-Options"] = "nosniff"
