@@ -1,6 +1,7 @@
 """SSO network login: browser parameters never select the device or its role."""
 from datetime import timedelta
 import ipaddress
+from math import ceil
 import secrets
 
 from flask import Blueprint, current_app, g, jsonify, session
@@ -32,19 +33,29 @@ def start():
     router, endpoint = endpoint_for(text(data['router_id'], 36))
     # Serialize concurrent starts for the same account; challenges last 45 seconds.
     db.session.execute(db.select(User).where(User.id == g.user.id).with_for_update()).scalar_one()
-    db.session.execute(db.delete(NetworkLogin).where(NetworkLogin.expires_at < now()-timedelta(days=1)))
-    count = db.session.scalar(db.select(db.func.count()).select_from(NetworkLogin).where(
-        NetworkLogin.user_id == g.user.id, NetworkLogin.expires_at > now()))
-    if count >= 8:
-        raise ApiError('too_many_login_attempts', 429)
-    token = secrets.token_urlsafe(32)
-    row = NetworkLogin(token_digest=digest(token), user_id=g.user.id, router_id=router.id,
-                       endpoint_origin=endpoint.origin, expires_at=now()+timedelta(seconds=45))
-    db.session.add(row); db.session.flush()
-    session['network_login_id'] = row.id
+    at = now()
+    db.session.execute(db.delete(NetworkLogin).where(NetworkLogin.expires_at < at-timedelta(days=1)))
+    row = db.session.get(NetworkLogin, session['network_login_id']) if session.get('network_login_id') else None
+    token = session.get('network_login_token')
+    # Page reloads and retries share this browser's unfinished challenge. Keep
+    # the original deadline, and never reuse another account/router's proof.
+    reusable = (row and row.user_id == g.user.id and row.router_id == router.id
+                and row.endpoint_origin == endpoint.origin and row.expires_at > at
+                and row.completed_at is None and isinstance(token, str) and digest(token) == row.token_digest)
+    if not reusable:
+        count = db.session.scalar(db.select(db.func.count()).select_from(NetworkLogin).where(
+            NetworkLogin.user_id == g.user.id, NetworkLogin.expires_at > at, NetworkLogin.completed_at.is_(None)))
+        if count >= 8:
+            raise ApiError('too_many_login_attempts', 429)
+        token = secrets.token_urlsafe(32)
+        row = NetworkLogin(token_digest=digest(token), user_id=g.user.id, router_id=router.id,
+                           endpoint_origin=endpoint.origin, expires_at=at+timedelta(seconds=45))
+        db.session.add(row); db.session.flush()
+    session.update(network_login_id=row.id, network_login_token=token)
     url = ('/lan/'+router.id+'/network-login' if router.id in current_app.config['LAN_PROXY_ROUTERS']
            else endpoint.origin+'/v1/network-login')
-    result = {'id': row.id, 'token': token, 'url': url, 'expires_in_seconds': 45}
+    result = {'id': row.id, 'token': token, 'url': url,
+              'expires_in_seconds': ceil((row.expires_at-at).total_seconds())}
     db.session.commit()
     return jsonify(result), 201
 

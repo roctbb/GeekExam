@@ -29,6 +29,85 @@ def complete(agent,headers,token,**changes):
     return agent.post('/api/v1/agent/network-login/complete',json={**payload,**changes},headers=headers)
 
 
+def test_portal_retries_reuse_pending_challenge_without_extending_expiry(app, login, enroll):
+    agent, headers = prepare(app, enroll)
+    client = login(4)
+    proof = begin(client).json
+    assert complete(agent, headers, proof['token'], peer_ip='192.0.2.140').status_code == 409
+    for _ in range(12):
+        response = begin(client)
+        assert response.status_code == 201
+        assert response.json == proof
+    app.clock.value += timedelta(seconds=10)
+    retry = begin(client).json
+    assert retry == {**proof, 'expires_in_seconds': 35}
+    assert complete(agent, headers, retry['token']).status_code == 200
+    with app.app_context():
+        assert NetworkLogin.query.count() == 1
+
+
+def test_successful_portal_logins_do_not_exhaust_pending_challenge_limit(app, login, enroll):
+    agent, headers = prepare(app, enroll)
+    client = login(4)
+    for _ in range(12):
+        response = begin(client)
+        assert response.status_code == 201
+        assert complete(agent, headers, response.json['token']).status_code == 200
+    with app.app_context():
+        assert NetworkSession.query.count() == 1
+
+
+def test_portal_limits_distinct_pending_challenges_and_recovers_after_expiry(app, login, enroll):
+    agent, headers = prepare(app, enroll)
+    clients = [login(4) for _ in range(8)]
+    proofs = [begin(client) for client in clients]
+    assert all(proof.status_code == 201 for proof in proofs)
+    blocked = login(4)
+    response = begin(blocked)
+    assert response.status_code == 429
+    assert response.json == {'error': 'too_many_login_attempts'}
+    assert begin(clients[0]).json == proofs[0].json
+    assert begin(login(5)).status_code == 201
+    app.clock.value += timedelta(seconds=46)
+    assert agent.post('/api/v1/agent/sync', json=observation(sequence=1), headers=headers).status_code == 200
+    assert begin(blocked).status_code == 201
+    assert complete(agent, headers, proofs[0].json['token']).status_code == 409
+
+
+@pytest.mark.parametrize('change', ['user', 'router', 'endpoint', 'expired', 'missing_token'])
+def test_portal_does_not_reuse_a_challenge_outside_its_browser_context(app, login, enroll, change):
+    agent, headers = prepare(app, enroll)
+    client = login(4)
+    proof = begin(client).json
+    router_id = 'router-a'
+    if change == 'user':
+        with client.session_transaction() as state:
+            state['user_id'] = 5
+    elif change == 'router':
+        router_id = 'router-a2'
+        other_headers, _ = enroll(router_id)
+        assert agent.post('/api/v1/agent/sync', json=observation(), headers=other_headers).status_code == 200
+        with app.app_context():
+            db.session.add(LocalProofEndpoint(router_id=router_id, origin='https://other.example.test:18766', enabled=True))
+            db.session.commit()
+    elif change == 'endpoint':
+        with app.app_context():
+            db.session.get(LocalProofEndpoint, router_id).origin = 'https://other.example.test:18766'
+            db.session.commit()
+    elif change == 'expired':
+        app.clock.value += timedelta(seconds=46)
+        assert agent.post('/api/v1/agent/sync', json=observation(sequence=1), headers=headers).status_code == 200
+    else:
+        with client.session_transaction() as state:
+            state.pop('network_login_token', None)
+    response = client.post('/api/v1/network-login/start', json={'router_id': router_id},
+                           headers={'X-CSRF-Token': 'test-csrf'})
+    assert response.status_code == 201
+    assert response.json['id'] != proof['id']
+    assert response.json['token'] != proof['token']
+    assert response.json['expires_in_seconds'] == 45
+
+
 @pytest.mark.parametrize('user_id,role',[(1,'admin'),(2,'teacher'),(4,'student')])
 def test_portal_assigns_actual_role_and_owner(app,login,enroll,user_id,role):
     agent,headers=prepare(app,enroll)
