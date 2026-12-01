@@ -4,7 +4,7 @@ from datetime import timedelta
 from flask import jsonify
 
 from .exam_presence import exam_presence, battle_presence, network_service
-from .models import db, BattleRestriction, Device, ExamRestriction, PolicySnapshot, Router, Segment
+from .models import db, BattleRestriction, BrowserProof, Device, ExamRestriction, PolicySnapshot, Router, Segment
 from .policy import parse_time
 from .security import ApiError, body, now, text
 
@@ -82,10 +82,20 @@ def sync_restrictions():
     release = set(data['release'])
     ids = release.union(data['renew'])
     # Take router locks in the same order as policy compilation and proof consumption.
-    routers = db.session.scalars(db.select(Router).join(Device).join(model).where(
-        model.id.in_(ids)).order_by(Router.id).with_for_update(of=Router)).unique().all()
+    router_ids = db.select(Device.router_id).join(model).where(model.id.in_(ids))
+    condition = Router.id.in_(router_ids)
+    if model is BattleRestriction:
+        # A release also cancels a proof which has not installed its lease yet.
+        # Router -> proof -> lease lock order matches consume and agent reports.
+        condition = db.or_(condition, Router.id.in_(db.select(BrowserProof.router_id).where(
+            BrowserProof.scope == 'battle', BrowserProof.id.in_(release))))
+    routers = db.session.scalars(db.select(Router).where(condition).order_by(Router.id).with_for_update()).all()
     changed = set()
     at = now()
+    if model is BattleRestriction:
+        for proof in db.session.scalars(db.select(BrowserProof).where(
+                BrowserProof.scope == 'battle', BrowserProof.id.in_(release)).with_for_update()):
+            proof.consumed_at = proof.consumed_at or at
     for row in db.session.scalars(db.select(model).where(model.id.in_(ids)).with_for_update()):
         router_id = db.session.get(Device, row.device_id).router_id
         if row.id in release:

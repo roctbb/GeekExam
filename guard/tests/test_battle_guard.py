@@ -132,3 +132,26 @@ def test_battle_schema_upgrade_is_additive_idempotent_and_preserves_proofs(app, 
         assert result.exit_code == 0, result.output
     with app.app_context():
         assert db.session.get(BrowserProof, item['id']).client_id == client
+
+
+@pytest.mark.parametrize('pending', [False, True])
+def test_cancellation_prevents_late_consume_from_reinstalling_restriction(app, battle, pending):
+    headers, sample, call, start, acknowledge = battle
+    client, item = start()
+    assert complete(app, headers, item, origin=ORIGIN).status_code == 200
+    proof = {'client_id': client, 'proof_id': item['id'], 'restriction': {}}
+    if pending:
+        assert call('proofs/consume', **proof).json['error'] == 'restriction_pending'
+    assert call('restrictions/sync', release=[item['id']]).status_code == 200
+    assert call('restrictions/sync', release=[item['id']]).status_code == 200
+    acknowledge(1)
+    assert call('proofs/consume', **proof).status_code == 409
+    with app.app_context():
+        assert db.session.get(BattleRestriction, item['id']) is None
+        assert db.session.get(BrowserProof, item['id']).consumed_at is not None
+    # A new explicit admission uses a different, uncancelled proof.
+    fresh_client, fresh = start()
+    assert complete(app, headers, fresh, origin=ORIGIN).status_code == 200
+    assert call('proofs/consume', client_id=fresh_client, proof_id=fresh['id'], restriction={}).json['error'] == 'restriction_pending'
+    acknowledge(2)
+    assert call('proofs/consume', client_id=fresh_client, proof_id=fresh['id'], restriction={}).status_code == 200
