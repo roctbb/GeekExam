@@ -14,6 +14,7 @@ from .agents import authenticate_agent
 from .exam_presence import actor, exam_presence, battle_presence
 from .exam_restrictions import restrict_proved_device
 from .policy import active_session, stamp
+from .challenge import signed_challenge
 
 proof_api = Blueprint('browser_proof', __name__, url_prefix='/api/v1')
 
@@ -143,7 +144,7 @@ def start():
             browser_origin=current_app.config['BATTLE_ORIGIN' if scope == 'battle' else 'EXAM_ORIGIN'],
             endpoint_origin=endpoint.origin, expires_at=now()+timedelta(seconds=45))
         db.session.add(row); db.session.flush()
-        items.append({'id':row.id, 'token':token, 'url':endpoint.origin+'/v1/browser-proof'})
+        items.append({'id':row.id, 'token':token, 'url':endpoint.origin+'/v1/browser-proof', **signed_challenge(router, row, row.browser_origin, 'proofs')})
     db.session.commit()
     return jsonify(state='ready' if items else 'unavailable' if endpoints else 'not_configured', items=items, expires_in_seconds=45)
 
@@ -273,6 +274,9 @@ def consume():
         restriction_id = restrict_proved_device(row, router, device, data['restriction'])
     row.consumed_at = row.consumed_at or now()
     db.session.commit()
-    return jsonify(session_id=session.id,user_id=row.user_id,device_id=device.id,router_id=router.id,
+    from .realtime import generation
+    cache_until = min(row.completed_at + timedelta(seconds=10), device.observed_at + timedelta(seconds=20),
+                      user.role_expires_at, teacher.role_expires_at, session.expires_at)
+    return jsonify(cache_generation=generation(), cache_until=stamp(cache_until), session_id=session.id,user_id=row.user_id,device_id=device.id,router_id=router.id,
         last_confirmed_at=stamp(device.observed_at),proved_at=stamp(row.completed_at),method='browser_lan_proof',
         authorized=scope != 'attempt', **({'restriction_id': restriction_id} if restriction_id else {}))

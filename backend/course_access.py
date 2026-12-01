@@ -7,6 +7,7 @@ import time
 from urllib.parse import urlsplit
 
 import requests
+from http_client import post
 
 import config
 
@@ -32,7 +33,7 @@ def sync(*, active=(), release=(), reconcile=False, release_stale=()):
     stamp = str(int(time.time()))
     signature = hmac.new(secret.encode(), f'POST\n{PATH}\n{stamp}\n'.encode() + body, hashlib.sha256).hexdigest()
     try:
-        response = requests.post(host + PATH, data=body, timeout=(2, 3), allow_redirects=False,
+        response = post(host + PATH, data=body, timeout=(2, 3), allow_redirects=False,
                                  headers={'Content-Type': 'application/json', 'Accept': 'application/json',
                                           'X-Exam-Time': stamp, 'X-Exam-Signature': signature})
         if response.status_code != 200:

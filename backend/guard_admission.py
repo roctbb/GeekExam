@@ -9,6 +9,7 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 
 import course_access
 import guard_client
+import guard_cache
 import presence_service as presence
 from models import db
 from presence_models import AttemptPresence, PresenceConfig, PresenceEvent
@@ -47,6 +48,8 @@ def attempt_access_allowed(attempt, *, presence_only=False, socket_proof=None):
         return False
     admission = Admission.for_test(attempt.test_id, config, attempt.user_id, attempt)
     if socket_proof is None:
+        if _cacheable() and guard_cache.get(_cache_context(admission)):
+            return True
         operation = [request.method, request.path, attempt.id]
         if getattr(g, 'guard_request', None) == (admission, operation):
             return True
@@ -311,4 +314,15 @@ def verify_request_proof():
             elif state.guard_session_id != candidate['session_id']:
                 abort(admission_error())
             db.session.commit()
+    if _cacheable():
+        guard_cache.put(_cache_context(admission), candidate)
     g.guard_request = admission, operation
+
+
+def _cacheable():
+    return request.method == 'GET' or (request.method == 'PUT' and request.endpoint == 'answers.save_answer')
+
+
+def _cache_context(admission):
+    return ['exam', admission.ticket_context(), admission.room_id, admission.actor_id, admission.restriction_id,
+            admission.device_id, admission.router_id, session.get('role')]

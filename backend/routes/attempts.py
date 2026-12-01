@@ -22,10 +22,19 @@ attempts_bp.before_app_request(guard.verify_request_proof)
 
 @attempts_bp.after_app_request
 def report_dependency_times(response):
+    if getattr(g, 'guard_cache_hit', False):
+        response.headers.add('Server-Timing', 'guard_cache;desc="hit";dur=0')
     for name in ('guard_start', 'guard_consume', 'course_confirm_ms'):
         duration = getattr(g, name, None)
         if duration is not None:
             response.headers.add('Server-Timing', f'{name};dur={duration}')
+    if request.method == 'GET' and response.status_code == 200 and response.is_json and len(response.get_data()) > 2048:
+        import hashlib
+        etag = hashlib.sha256(response.get_data()).hexdigest()
+        response.set_etag(etag)
+        if request.if_none_match.contains(etag):
+            response.status_code = 304
+            response.set_data(b'')
     return response
 
 

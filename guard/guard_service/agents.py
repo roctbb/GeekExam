@@ -115,7 +115,7 @@ def sync():
     if data["complete"] and source_error:
         raise ApiError("inconsistent_observation")
     caps = data.get("capabilities", {})
-    if not isinstance(caps, dict) or set(caps) - {"ipv4_filter", "ipv6_filter", "connections_revocation"} or any(not isinstance(v, bool) for v in caps.values()):
+    if not isinstance(caps, dict) or set(caps) - {"ipv4_filter", "ipv6_filter", "connections_revocation", "signed_proofs"} or any(not isinstance(v, bool) for v in caps.values()):
         raise ApiError("invalid_capabilities")
     observation_digest = fingerprint(data)
     old_boot = db.session.get(AgentBoot, (router.id, boot_id))
@@ -228,7 +228,7 @@ def sync():
 @agents.post("/report")
 def report():
     router = authenticate_agent()
-    data = body({"id", "boot_id", "revision", "policy_hash", "mode", "verified", "connections_revoked", "error"},
+    data = body({"id", "boot_id", "revision", "policy_hash", "mode", "verified", "connections_revoked", "error", "portal_profiles"},
                 {"id", "boot_id", "revision", "policy_hash", "mode", "verified", "connections_revoked"})
     report_id = text(data["id"], 36)
     revision = integer(data["revision"])
@@ -255,6 +255,21 @@ def report():
         return jsonify(ok=True)
     db.session.add(ApplyReport(id=report_id, router_id=router.id, revision=revision, mode=data["mode"],
                                verified=data["verified"], connections_revoked=data["connections_revoked"], error=error))
+    profiles = data.get('portal_profiles', [])
+    if not isinstance(profiles, list) or len(profiles) > 1024:
+        raise ApiError('invalid_portal_profiles')
+    # A per-device acknowledgement belongs to the exact applied policy/association.
+    if profiles and (not data['verified'] or data['mode'] != 'enforce'):
+        raise ApiError('invalid_portal_profiles')
+    known = {row.mac: row for row in db.session.scalars(db.select(Device).where(Device.router_id == router.id))} if profiles else {}
+    policy_devices = {row['mac']: row for row in saved.document['devices']}
+    for item in profiles:
+        if not isinstance(item, dict) or set(item) != {'mac', 'ip', 'epoch', 'profile'} or item['profile'] not in {'full', 'platform_only'}:
+            raise ApiError('invalid_portal_profiles')
+        device, expected = known.get(item['mac']), policy_devices.get(item['mac'])
+        if (device and expected and device.associated and not device.observation_uncertain
+                and (device.ip, device.epoch) == (item['ip'], item['epoch']) == (expected['ip'], expected['epoch'])):
+            device.portal_profile = item['profile']
     if data["verified"] and revision >= (router.applied_revision or 0):
         router.applied_revision, router.applied_at = revision, now()
     if revision == router.desired_revision:

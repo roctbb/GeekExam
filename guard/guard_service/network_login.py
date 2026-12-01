@@ -11,6 +11,7 @@ from .models import (db, Device, LocalProofEndpoint, NetworkLogin, NetworkSessio
 from .agents import authenticate_agent
 from .policy import active_session, stamp
 from .routes import audit, device_state, is_fresh, router_state
+from .challenge import signed_challenge
 from .security import ApiError, authenticated, body, digest, integer, now, text
 
 network_login = Blueprint('network_login', __name__, url_prefix='/api/v1')
@@ -55,7 +56,8 @@ def start():
     url = ('/lan/'+router.id+'/network-login' if router.id in current_app.config['LAN_PROXY_ROUTERS']
            else endpoint.origin+'/v1/network-login')
     result = {'id': row.id, 'token': token, 'url': url,
-              'expires_in_seconds': ceil((row.expires_at-at).total_seconds())}
+              'expires_in_seconds': ceil((row.expires_at-at).total_seconds()),
+              **signed_challenge(router, row, current_app.config['PUBLIC_URL'].rstrip('/'), 'network-login')}
     db.session.commit()
     return jsonify(result), 201
 
@@ -135,6 +137,13 @@ def complete():
 @network_login.get('/network-login/<login_id>')
 @authenticated()
 def status(login_id):
+    return jsonify(status_data(login_id))
+
+
+def status_data(login_id):
+    identity = db.session.get(User, session.get('user_id'))
+    if not identity or identity.role_expires_at <= now():
+        raise ApiError('login_required', 401)
     row = db.session.get(NetworkLogin, login_id)
     if not row or row.user_id != g.user.id:
         raise ApiError('not_found', 404)
@@ -151,5 +160,5 @@ def status(login_id):
         # Older agents only acknowledge the whole policy.
         confirmed = (network['status'] == 'applied' if device.portal_profile is None
                      else device.portal_profile == current['profile'])
-    return jsonify(state='authenticated' if valid else 'pending' if row.expires_at > now() and not row.completed_at else 'expired',
+    return dict(state='authenticated' if valid else 'pending' if row.expires_at > now() and not row.completed_at else 'expired',
                    device=current, router=network, access_confirmed=confirmed)

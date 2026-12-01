@@ -5,6 +5,7 @@ import jwt
 from time import monotonic
 from flask import g, has_request_context
 import requests
+from http_client import post
 import config
 
 
@@ -26,7 +27,7 @@ def call(path,actor_id,**payload):
     token=jwt.encode({'sub':'geekexam','aud':'guard:exams','iat':now,'exp':now+30},config.GUARD_SERVICE_SECRET,algorithm='HS256')
     start = monotonic()
     try:
-        response=requests.post(config.GUARD_URL.rstrip('/')+'/api/v1/internal/exams/network/'+path,
+        response=post(config.GUARD_URL.rstrip('/')+'/api/v1/internal/exams/network/'+path,
             json=({'actor_id':actor_id,**payload} if actor_id is not None else payload),headers={'Authorization':'Bearer '+token},timeout=(3,5),allow_redirects=False)
         if len(response.content)>2*1024*1024:raise GuardUnavailable('invalid_guard_response')
         if response.status_code == 409 and path == 'proofs/consume':

@@ -6,6 +6,8 @@ from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, ProxyHandler, HTTPSHandler
 from urllib.error import HTTPError, URLError
 import ssl
+import threading
+import requests
 
 from .rci import NoRedirects, RouterError
 
@@ -39,7 +41,7 @@ class GuardClient:
         if (parsed.scheme != "https" and not (local and parsed.scheme == "http")) or not parsed.hostname or parsed.username or parsed.password or parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
             raise RouterError("guard_requires_https_origin")
         self.origin, self.token, self.timeout = origin.rstrip("/"), token, timeout
-        self.opener = build_opener(ProxyHandler({}), NoRedirects(), HTTPSHandler(context=ssl.create_default_context()))
+        self.local = threading.local()
 
     def post(self, path, body):
         if path not in {"enroll", "sync", "report", "handover", "proofs/inspect", "proofs/complete", "network-login/inspect", "network-login/complete"}:
@@ -47,23 +49,28 @@ class GuardClient:
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
-        request = Request(self.origin + "/api/v1/agent/" + path, data=json.dumps(body).encode(), headers=headers)
+        if not hasattr(self.local, 'session'):
+            self.local.session = requests.Session()
+            self.local.session.trust_env = False
         try:
-            with self.opener.open(request, timeout=self.timeout) as response:
-                raw = response.read(2*1024*1024+1)
-                if len(raw) > 2*1024*1024:
-                    raise RouterError("guard_response_too_large")
+            with self.local.session.post(self.origin + '/api/v1/agent/' + path, json=body,
+                    headers=headers, timeout=self.timeout, allow_redirects=False, stream=True) as response:
+                chunks, size = [], 0
+                for chunk in response.iter_content(65536):
+                    size += len(chunk)
+                    if size > 2*1024*1024:
+                        raise RouterError('guard_response_too_large')
+                    chunks.append(chunk)
+                raw = b''.join(chunks)
+                if response.status_code != 200 and response.status_code != 201:
+                    error = RouterError('guard_http_' + str(response.status_code))
+                    try:
+                        code = json.loads(raw[:1024]).get('error')
+                        if code in {'invalid_or_expired_proof', 'endpoint_changed', 'origin_mismatch', 'forbidden', 'not_found', 'identity_refresh_required', 'fresh_observation_required', 'unique_lan_device_required', 'connection_changed', 'proof_already_completed', 'device_has_another_user', 'student_network_required', 'router_unavailable'}:
+                            error.proof_code = code
+                    except (ValueError, TypeError, AttributeError):
+                        pass
+                    raise error
                 return json.loads(raw)
-        except HTTPError as exc:
-            error = RouterError("guard_http_" + str(exc.code))
-            if path.startswith(('proofs/', 'network-login/')):
-                try:
-                    code = json.loads(exc.read(1024)).get('error')
-                    if code in {'invalid_or_expired_proof','endpoint_changed','origin_mismatch','forbidden','not_found',
-                                'identity_refresh_required','fresh_observation_required','unique_lan_device_required',
-                                'connection_changed','proof_already_completed','device_has_another_user','student_network_required','router_unavailable'}:
-                        error.proof_code = code
-                except (ValueError,TypeError,AttributeError):pass
-            raise error from None
-        except (URLError, OSError, ValueError):
-            raise RouterError("guard_network_or_json_error") from None
+        except (requests.RequestException, OSError, ValueError):
+            raise RouterError('guard_network_or_json_error') from None

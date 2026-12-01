@@ -3,6 +3,33 @@ import { proveInClassroom, waitForGuardPolicy } from './utils/autoDeviceBinding'
 
 const api = axios.create({ baseURL: '/api', withCredentials: true, timeout: 15000 })
 
+// Cache payloads in this tab only; the server rechecks authorization on every GET.
+const snapshots = new Map()
+const snapshotKey = config => JSON.stringify([config.baseURL, config.url, config.params || {}])
+api.interceptors.request.use(config => {
+  if (config.url?.includes('logout') || config.url?.includes('/auth/')) snapshots.clear()
+  if (config.method === 'get') {
+    const cached = snapshots.get(snapshotKey(config))
+    if (cached) config.headers['If-None-Match'] = cached.etag
+    config.validateStatus = status => (status >= 200 && status < 300) || status === 304
+  }
+  return config
+})
+api.interceptors.response.use(response => {
+  const key = snapshotKey(response.config)
+  if (response.status === 304) {
+    const cached = snapshots.get(key)
+    if (!cached) throw Error('Missing local snapshot')
+    return { ...response, status: 200, data: structuredClone(cached.data) }
+  }
+  const etag = response.headers?.etag
+  if (response.config.method === 'get' && etag && response.data && typeof response.data === 'object' && !(response.data instanceof Blob)) {
+    if (snapshots.size >= 24) snapshots.delete(snapshots.keys().next().value)
+    snapshots.set(key, { etag, data: structuredClone(response.data) })
+  }
+  return response
+}, error => { if (error.response?.status === 401 || error.response?.status === 403) snapshots.clear(); return Promise.reject(error) })
+
 api.interceptors.response.use(
   r => r,
   async err => {

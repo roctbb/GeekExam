@@ -9,6 +9,13 @@ x-guard: &guard
   environment:
     GUARD_DATABASE_URL: postgresql+psycopg2://guard:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/guard
 services:
+  events:
+    image: redis:7-alpine
+    command: [redis-server, --maxmemory, 64mb, --maxmemory-policy, allkeys-lru]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
   db:
     image: postgres:17-alpine
     environment:
@@ -33,6 +40,9 @@ services:
         condition: service_healthy
   guard:
     <<: *guard
+    environment:
+      GUARD_DATABASE_URL: postgresql+psycopg2://guard:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/guard
+      GUARD_REALTIME_REDIS_URL: redis://events:6379/0
     ports:
       - 127.0.0.1:8088:8088
     depends_on:

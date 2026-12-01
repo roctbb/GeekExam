@@ -8,6 +8,8 @@ import re
 import ssl
 import threading
 import time
+import base64
+import hashlib
 from urllib.parse import urlsplit
 
 from .rci import RouterError
@@ -73,10 +75,11 @@ class ClassroomHTTPServer(ThreadingHTTPServer):
 
 
 class LanProofServer:
-    def __init__(self, settings, cloud, observe, boot_id, resolve_peer=None):
+    def __init__(self, settings, cloud, observe, boot_id, resolve_peer=None, wake=None):
         self.settings = validated_settings(settings)
         self.cloud, self.observe, self.boot_id = cloud, observe, boot_id
         self.resolve_peer = resolve_peer
+        self.wake = wake
         if self.settings.get('nat_peers') and not resolve_peer:
             raise RouterError('nat_peer_resolver_required')
         self.lock, self.recent = threading.Lock(), {}
@@ -141,10 +144,10 @@ class LanProofServer:
                     self.reply(400);return
                 try:
                     length = int(self.headers.get('Content-Length','0'))
-                    if not 1 <= length <= 1024:
+                    if not 1 <= length <= 4096:
                         raise ValueError()
                     data = json.loads(self.rfile.read(length))
-                    if not isinstance(data,dict) or set(data) != {'token'} or not isinstance(data['token'],str) or not re.fullmatch(r'[A-Za-z0-9_-]{32,100}',data['token']):
+                    if not isinstance(data,dict) or set(data) not in ({'token'}, {'token', 'challenge'}) or not isinstance(data['token'],str) or not re.fullmatch(r'[A-Za-z0-9_-]{32,100}',data['token']):
                         raise ValueError()
                     # Ordinary forwarding headers never choose the LAN device.
                     # An explicitly configured same-host proxy may attest the
@@ -188,7 +191,10 @@ class LanProofServer:
                         self.reply(429);return
                     context = {'token':data['token'],'origin':self.headers['Origin'],'endpoint_origin':owner.settings['origin']}
                     operation = 'network-login' if self.path == '/v1/network-login' else 'proofs'
-                    owner.cloud.post(operation+'/inspect',context)
+                    if 'challenge' in data:
+                        owner.verify_challenge(data['challenge'], context, operation)
+                    else:
+                        owner.cloud.post(operation+'/inspect',context)
                     diagnostic('lan_proof_token_accepted')
                     started = time.monotonic()
                     observed = [item for item in owner.observe() if item.get('ip') == str(peer)]
@@ -200,6 +206,8 @@ class LanProofServer:
                         'mac':device['mac'],'epoch':device['epoch'],'boot_id':owner.boot_id,
                         'source_age_seconds':int(time.monotonic()-started)})
                     diagnostic('lan_proof_completed')
+                    if owner.wake:
+                        owner.wake.set()
                     self.reply(200,{'id':result['id'],'state':'proved'})
                 except RouterError as error:
                     diagnostic('lan_proof_unavailable',getattr(error,'proof_code',str(error)))
@@ -218,6 +226,20 @@ class LanProofServer:
         self.server.socket = context.wrap_socket(self.server.socket,server_side=True)
         self.cert_stamp = self.certificate_stamp()
         self.thread = threading.Thread(target=self.server.serve_forever,daemon=True,name='guard-lan-proof')
+
+    def verify_challenge(self, challenge, context, operation):
+        try:
+            raw, signature = challenge.split('.')
+            key = hashlib.sha256(self.cloud.token.encode()).hexdigest().encode()
+            if not hmac.compare_digest(signature, hmac.new(key, raw.encode(), hashlib.sha256).hexdigest()):
+                raise ValueError()
+            data = json.loads(base64.urlsafe_b64decode(raw + '=' * (-len(raw) % 4)))
+            if (data['digest'] != hashlib.sha256(context['token'].encode()).hexdigest()
+                    or data['origin'] != context['origin'] or data['endpoint_origin'] != context['endpoint_origin']
+                    or data['operation'] != operation or not 0 < data['expires'] - time.time() <= 50):
+                raise ValueError()
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise RouterError('invalid_signed_challenge') from None
 
     def certificate_stamp(self):
         return tuple(Path(self.settings[key]).stat().st_mtime_ns for key in ['cert','key'])

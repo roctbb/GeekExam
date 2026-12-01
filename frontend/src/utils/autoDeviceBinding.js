@@ -9,7 +9,7 @@ export async function sendLocalProof(item, { fetchLocal = fetch, signal } = {}) 
     const options = {
       method: 'POST', mode: 'cors', credentials: 'omit', cache: 'no-store', redirect: 'error',
       referrerPolicy: 'no-referrer', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: item.token }), signal,
+      body: JSON.stringify({ token: item.token, ...(item.challenge ? { challenge: item.challenge } : {}) }), signal,
     }
     let response = await fetchLocal(url.href, options)
     for (let retry = 0; response.status === 429 && retry < 3 && !signal?.aborted; retry++) {
@@ -82,11 +82,15 @@ export async function proveInClassroom({ ticket, items }) {
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 12000)
   try {
-    const results = await Promise.allSettled(items.map(item => sendLocalProof(item, { signal: controller.signal })))
-    const candidates = results.filter(row => row.status === 'fulfilled').map(row => row.value)
+    const pending = items.map(item => sendLocalProof(item, { signal: controller.signal }))
+    const candidates = await Promise.race([
+      Promise.any(pending.map(value => value.then(result => result.confirmed ? result : Promise.reject(Error('unconfirmed'))))).then(result => [result]).catch(() => Promise.allSettled(pending).then(rows => rows.filter(row => row.status === 'fulfilled').map(row => row.value))),
+      Promise.allSettled(pending).then(rows => rows.filter(row => row.status === 'fulfilled').map(row => row.value)),
+    ])
     candidates.sort((a, b) => Number(b.confirmed) - Number(a.confirmed))
     return { guard_ticket: ticket, proof_ids: candidates.map(candidate => candidate.id) }
   } finally {
+    controller.abort()
     clearTimeout(timeout)
   }
 }

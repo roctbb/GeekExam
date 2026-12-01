@@ -57,6 +57,26 @@ const networkLogin = ref(null),
   connecting = ref(false),
   networkError = ref(""),
   loginRedirecting = ref(false);
+const networkPhase = ref('Проверяем вход…');
+let networkEvents, networkDeadline, networkAbort, identityCheckedAt = 0, roomsCheckedAt = 0, networkTimedOut = false;
+function stopNetworkEvents() { networkEvents?.close(); networkEvents = null; }
+function acceptNetworkState(state) {
+  networkState.value = state;
+  networkError.value = '';
+  lastLoadedAt.value = clock.value = Date.now();
+  networkPhase.value = state.state === 'authenticated' ? 'Применяем доступ на роутере…' : 'Подтверждаем устройство…';
+  if (state.access_confirmed) { clearTimeout(networkDeadline); stopNetworkEvents(); }
+}
+function watchNetwork(loginId, generation) {
+  stopNetworkEvents();
+  if (typeof EventSource === 'undefined') return;
+  networkEvents = new EventSource(`/api/v1/network-login/${loginId}/events`);
+  networkEvents.addEventListener('status', event => {
+    if (generation !== accountGeneration || loginId !== networkLogin.value) return;
+    try { acceptNetworkState(JSON.parse(event.data)); } catch {}
+  });
+  networkEvents.onerror = () => { stopNetworkEvents(); }; // HTTP polling recovers a lost stream.
+}
 const networkConnected = computed(() => {
   const state = networkState.value;
   return state?.access_confirmed && freshData.value;
@@ -80,6 +100,15 @@ function signInToNetwork() {
 async function connectNetwork() {
   if (!me.value || !portalRouter || connecting.value) return;
   const generation = accountGeneration;
+  stopNetworkEvents(); clearTimeout(networkDeadline); networkAbort?.abort();
+  networkAbort = new AbortController();
+  const control = networkAbort;
+  networkDeadline = setTimeout(() => {
+    networkTimedOut = true; control.abort(); stopNetworkEvents();
+    networkError.value = 'Подключение заняло больше 30 секунд. Повторите попытку; если это повторяется, сообщите преподавателю.';
+  }, 30000);
+  networkTimedOut = false;
+  networkPhase.value = 'Подтверждаем устройство…';
   connecting.value = true;
   networkError.value = "";
   networkLogin.value = null;
@@ -88,6 +117,7 @@ async function connectNetwork() {
     const proof = await api("/api/v1/network-login/start", {
       method: "POST",
       body: JSON.stringify({ router_id: portalRouter }),
+      signal: control.signal,
     });
     if (generation !== accountGeneration) return;
     let response;
@@ -97,8 +127,8 @@ async function connectNetwork() {
         method: "POST",
         credentials: "omit",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: proof.token }),
-        signal: AbortSignal.timeout(12000),
+        body: JSON.stringify({ token: proof.token, ...(proof.challenge ? { challenge: proof.challenge } : {}) }),
+        signal: AbortSignal.any([control.signal, AbortSignal.timeout(10000)]),
       });
       if (response.ok || ![409, 503].includes(response.status) || attempt === 3)
         break;
@@ -111,13 +141,16 @@ async function connectNetwork() {
     if (generation !== accountGeneration) return;
     networkLogin.value = proof.id;
     await refreshNetworkState(proof.id, generation);
+    if (!networkConnected.value) watchNetwork(proof.id, generation);
   } catch (e) {
+    clearTimeout(networkDeadline);
     if (e.status === 401) {
       signInToNetwork();
       return;
     }
     if (generation !== accountGeneration) return;
     networkError.value =
+      e.name === 'AbortError' || e.name === 'TimeoutError' ? 'Не удалось дождаться подтверждения сети. Повторите подключение.' :
       e instanceof TypeError
         ? "Не удалось связаться с Guard. Проверьте подключение к ученическому Wi-Fi и повторите попытку."
         : e.message;
@@ -126,11 +159,10 @@ async function connectNetwork() {
   }
 }
 async function refreshNetworkState(loginId, generation) {
+  if (networkTimedOut) return;
   const state = await api(`/api/v1/network-login/${loginId}`);
   if (generation !== accountGeneration || networkLogin.value !== loginId) return;
-  networkState.value = state;
-  networkError.value = "";
-  lastLoadedAt.value = clock.value = Date.now();
+  acceptNetworkState(state);
 }
 let interval,
   reading = false,
@@ -287,6 +319,7 @@ watch([selectedId, tab, search, filter, journalGroup, journalSize, () => journal
   }
 });
 function clearAccount() {
+  stopNetworkEvents(); clearTimeout(networkDeadline); networkAbort?.abort(); identityCheckedAt = 0; roomsCheckedAt = 0;
   accountGeneration++;
   me.value = null;
   currentData.value = null;
@@ -306,6 +339,8 @@ function clearAccount() {
 async function api(path, options = {}) {
   const response = await fetch(path, {
     credentials: "same-origin",
+    cache: "no-store",
+    signal: AbortSignal.timeout(8000),
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -337,7 +372,8 @@ async function load() {
   const generation = accountGeneration;
   const loginId = networkLogin.value;
   try {
-    const identity = await api("/api/me");
+    const identity = Date.now() - identityCheckedAt < 60000 ? me.value : await api("/api/me");
+    if (identity !== me.value) identityCheckedAt = Date.now();
     if (generation !== accountGeneration) return;
     if (identity.id !== me.value.id || identity.role !== me.value.role) {
       clearAccount();
@@ -349,7 +385,7 @@ async function load() {
     }
     me.value = identity;
     if (portalRouter) {
-      if (loginId && networkLogin.value === loginId && !connecting.value)
+      if (!networkTimedOut && loginId && networkLogin.value === loginId && !connecting.value && (!networkConnected.value || Date.now() - lastLoadedAt.value >= 10000))
         await refreshNetworkState(loginId, generation);
       return;
     }
@@ -361,7 +397,8 @@ async function load() {
       }
       return;
     }
-    const list = await api("/api/v1/rooms");
+    const list = rooms.value.length && Date.now() - roomsCheckedAt < 30000 ? { items: rooms.value } : await api("/api/v1/rooms");
+    if (list.items !== rooms.value) roomsCheckedAt = Date.now();
     if (generation !== accountGeneration) return;
     rooms.value = list.items;
     if (!rooms.value.some((r) => r.id === selectedId.value)) {
@@ -400,6 +437,7 @@ async function load() {
   }
 }
 async function refreshRoom() {
+  roomsCheckedAt = 0;
   await load();
   if (tab.value === "audit") await loadJournal(journal.value.page, true);
 }
@@ -729,8 +767,9 @@ async function setTab(value) {
 onMounted(async () => {
   try {
     me.value = await api("/api/me");
+    identityCheckedAt = Date.now();
     restoreRoomView();
-    await load();
+    if (!portalRouter) await load();
   } catch (e) {
     if (portalRouter && e.status === 401) signInToNetwork();
     else if (!e.message.includes("Войдите")) error.value = e.message;
@@ -740,10 +779,11 @@ onMounted(async () => {
   interval = setInterval(() => {
     clock.value = Date.now();
     void load();
-  }, 5000);
+  }, portalRouter ? 2000 : 5000);
 });
 onUnmounted(() => {
   clearInterval(interval);
+  stopNetworkEvents(); clearTimeout(networkDeadline); networkAbort?.abort();
   stopTheme();
 });
 </script>
@@ -829,7 +869,7 @@ onUnmounted(() => {
             </div>
             <template v-else>
               <div class="connection-spinner" aria-hidden="true"></div>
-              <span class="visually-hidden">Подключаем к учебной сети…</span>
+              <p>{{ networkPhase }}</p>
             </template>
           </div>
         </section>

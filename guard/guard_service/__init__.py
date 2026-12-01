@@ -3,7 +3,8 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Flask, jsonify, send_from_directory
+from flask import Flask, jsonify, send_from_directory, g, request
+from time import monotonic
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import event, inspect
 from sqlalchemy.orm.exc import StaleDataError
@@ -29,6 +30,7 @@ def create_app(settings=None):
         BATTLE_SERVICE_SECRET=os.getenv("GUARD_BATTLE_SERVICE_SECRET"),
         BATTLE_ORIGIN=os.getenv("GUARD_BATTLE_ORIGIN", "https://battle.geekclass.ru"),
         LAN_PROXY_ROUTERS=set(filter(None, os.getenv("GUARD_LAN_PROXY_ROUTERS", "").split(','))),
+        REALTIME_REDIS_URL=os.getenv("GUARD_REALTIME_REDIS_URL", ""),
         ROLE_TTL_SECONDS=900, PRESENCE_TTL_SECONDS=20, NOW=utcnow,
         SESSION_COOKIE_NAME="guard_session", SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=True,
@@ -67,6 +69,13 @@ def create_app(settings=None):
     from .exam_presence import exam_presence, battle_presence
     app.register_blueprint(exam_presence)
     app.register_blueprint(battle_presence)
+    from .realtime import register as register_realtime
+    register_realtime(app)
+
+    @app.before_request
+    def start_timing():
+        g.guard_started = monotonic()
+
     from .cli import register
     register(app)
 
@@ -87,10 +96,12 @@ def create_app(settings=None):
 
     @app.after_request
     def headers(response):
+        response.headers.add("Server-Timing", f"guard;dur={(monotonic()-getattr(g, 'guard_started', monotonic()))*1000:.1f}")
+        if request.path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
-        from flask import request
         if request.path.startswith('/connect/'):
             from .models import LocalProofEndpoint
             from .browser_proof import https_origin
@@ -104,7 +115,6 @@ def create_app(settings=None):
         return response
 
     def request_path_is_private():
-        from flask import request
         return request.path.startswith(("/api/", "/auth/"))
 
     @app.get("/healthz")

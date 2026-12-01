@@ -11,6 +11,7 @@ import signal
 import ssl
 import sys
 import time
+import threading
 from urllib.parse import urlsplit
 import uuid
 
@@ -108,22 +109,28 @@ def run(config, config_path, *, enforce=False, once=False, handover_path=None):
         if not captive:
             driver.apply(policy, [], datetime.now(timezone.utc), session_grants=False)
         policy = None
+    wake = threading.Event()
+    from .events import PolicyEvents
+    notifications = PolicyEvents(cloud, wake)
+    notifications.start()
     stopping = False
 
     def stop(_number, _frame):
         nonlocal stopping
         stopping = True
+        wake.set()
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     print("Guard agent: " + mode + "; пароль роутера не передаётся через API Guard.", flush=True)
     try:
         while not stopping:
+            wake.clear()
             start = time.monotonic()
             if config.get('browser_proof') and proof_server is None and start >= proof_retry_at:
                 try:
                     proof_server = LanProofServer(config['browser_proof'],GuardClient(config['guard_url'],config['token'],timeout=4),observe,boot,
-                                                  resolve_peer=driver.resolve_peer if captive else None)
+                                                  resolve_peer=driver.resolve_peer if captive else None, wake=wake)
                     if enforce:
                         driver.proof_endpoint = (proof_server.settings['listen'], proof_server.settings['port'])
                     proof_server.start()
@@ -142,7 +149,7 @@ def run(config, config_path, *, enforce=False, once=False, handover_path=None):
                 source_error = str(exc) if isinstance(exc, RouterError) else "router_observation_failed"
             message = {"boot_id": boot, "sequence": sequence, "complete": source_error is None,
                        "devices": observations, "mode": mode, "source_age_seconds": int(time.monotonic()-start),
-                       "capabilities": {"ipv4_filter": bool(driver), "ipv6_filter": False, "connections_revocation": False}}
+                       "capabilities": {"ipv4_filter": bool(driver), "ipv6_filter": False, "connections_revocation": False, "signed_proofs": True}}
             if source_error:
                 message["source_error"] = source_error
             else:
@@ -182,10 +189,14 @@ def run(config, config_path, *, enforce=False, once=False, handover_path=None):
                 report = {"boot_id": boot, "revision": policy["revision"], "policy_hash": fingerprint(policy),
                           "mode": mode, "verified": verified, "connections_revoked": False,
                           "error": apply_error or source_error or ""}
-                signature = fingerprint(report)
+                signature = fingerprint({**report, 'profiles': sorted(driver.portal_profiles.items()) if verified and captive else []})
                 if last_report != signature:
                     try:
-                        cloud.post("report", {**report, "id": str(uuid.uuid4())})
+                        profiles = []
+                        if verified and captive:
+                            profiles = [{'mac': mac, 'ip': ip, 'epoch': epoch, 'profile': profile}
+                                        for (mac, ip, epoch), profile in driver.portal_profiles.items()]
+                        cloud.post("report", {**report, "id": str(uuid.uuid4()), 'portal_profiles': profiles})
                         last_report = signature
                     except RouterError as exc:
                         cloud_error = str(exc)
@@ -195,9 +206,10 @@ def run(config, config_path, *, enforce=False, once=False, handover_path=None):
                 last_message = status
             if once:
                 return 1 if apply_error or source_error or cloud_error else 0
-            while not stopping and time.monotonic()-start < 5:
-                time.sleep(.2)
+            if not stopping:
+                wake.wait(max(0, 5 - (time.monotonic()-start)))
     finally:
+        notifications.stop()
         if proof_server:
             proof_server.stop()
         if driver:

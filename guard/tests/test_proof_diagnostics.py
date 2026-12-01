@@ -1,7 +1,7 @@
 import io
 import json
 from urllib.error import HTTPError
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 import pytest
 
@@ -17,8 +17,10 @@ from guard_agent.rci import RouterError
 ])
 def test_lan_diagnostics_expose_only_known_error_codes(remote_code,expected,path):
     client=GuardClient('https://guard.example.test','test-agent-token')
-    error=HTTPError('https://guard.example.test',409,'Conflict',{},io.BytesIO(json.dumps({'error':remote_code}).encode()))
-    with patch.object(client.opener,'open',side_effect=error),pytest.raises(RouterError) as result:
+    response=MagicMock(status_code=409)
+    response.__enter__.return_value=response
+    response.iter_content.return_value=[json.dumps({'error':remote_code}).encode()]
+    with patch('guard_agent.transport.requests.Session.post',return_value=response),pytest.raises(RouterError) as result:
         client.post(path,{'token':'opaque-test-token'})
     assert str(result.value)=='guard_http_409'
     assert getattr(result.value,'proof_code',None)==expected
