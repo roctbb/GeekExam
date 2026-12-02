@@ -6,7 +6,7 @@ import json
 import time
 import uuid
 
-from flask import Blueprint, abort, jsonify, request, send_file
+from flask import Blueprint, Response, abort, jsonify, request, send_file
 import jwt
 
 from auth import api_login_required, teacher_required, current_role, current_user_id
@@ -129,8 +129,16 @@ def latest_execution(answer_id):
 def execution_history(answer_id):
     owned_answer(answer_id)
     page = max(1, request.args.get('page', 1, type=int))
-    rows = ExecutionRun.query.filter_by(answer_id=answer_id).order_by(ExecutionRun.created_at.desc()).paginate(page=page, per_page=20, error_out=False)
-    return jsonify(items=[dict(execution_id=row.id, state=row.state, applied=row.applied, created_at=row.created_at.isoformat() + 'Z') for row in rows.items], has_more=rows.has_next)
+    rows = (ExecutionRun.query.filter_by(answer_id=answer_id)
+        .with_entities(ExecutionRun.id, ExecutionRun.state, ExecutionRun.applied, ExecutionRun.created_at,
+            ExecutionRun.result['state'].as_string().label('result_state'),
+            ExecutionRun.result['points'].as_float().label('result_points'))
+        .order_by(ExecutionRun.created_at.desc(), ExecutionRun.id.desc())
+        .paginate(page=page, per_page=20, error_out=False))
+    return jsonify(items=[dict(execution_id=row.id, state=row.state, applied=row.applied,
+        outcome=service.execution_outcome(row.state, row.result_state, row.result_points),
+        number=rows.total - (page - 1) * 20 - index, created_at=row.created_at.isoformat() + 'Z')
+        for index, row in enumerate(rows.items)], has_more=rows.has_next, total=rows.total)
 
 
 @executor_bp.get('/api/executions/<execution_id>')
@@ -154,6 +162,9 @@ def result_artifact(execution_id, digest):
         allowed.update(transport.artifact_ids(run.test_report))
     else:
         tests = run.snapshot['task'].get('test_config', {}).get('tests', [])
+        for test in tests:
+            if service.is_public_test(test):
+                allowed.update(transport.artifact_ids({key:test[key] for key in ('input','output') if key in test}))
         for index, detail in enumerate((run.test_report or service.saved_report(run.result or {})).get('tests', [])):
             if index < len(tests) and service.is_public_test(tests[index]): allowed.update(transport.artifact_ids(detail))
             elif detail.get('verdict') == 'compilation_error': allowed.update(transport.artifact_ids(detail.get('error')))
@@ -162,6 +173,44 @@ def result_artifact(execution_id, digest):
     except ValueError: abort(404)
     if not path.is_file(): abort(404)
     return send_file(path, as_attachment=True, download_name='data.bin', mimetype='application/octet-stream')
+
+
+def public_test_question(attempt_id, question_id):
+    from models import Attempt
+    attempt = db.get_or_404(Attempt, attempt_id)
+    question = db.get_or_404(Question, question_id)
+    if question.variant_id != attempt.variant_id: abort(404)
+    if current_role() not in ('teacher', 'admin'):
+        if attempt.user_id != current_user_id(): abort(403)
+        if not attempt_access_allowed(attempt): abort(admission_error())
+    if question.check_type not in ('docker', 'tests_then_ai'): abort(404)
+    return question
+
+
+@executor_bp.get('/api/attempts/<int:attempt_id>/questions/<int:question_id>/public-tests')
+@api_login_required
+def public_tests(attempt_id, question_id):
+    question = public_test_question(attempt_id, question_id)
+    rows = []
+    for index, test in enumerate((question.check_config or {}).get('tests', []), 1):
+        if test.get('hidden'): continue
+        row = dict(number=index, is_public=True)
+        for field in ('input', 'expected'):
+            artifact = transport.inline(str(test.get(field, '')))
+            if artifact['type'] == 'blob':
+                artifact['download_url'] = f'/api/attempts/{attempt_id}/questions/{question_id}/public-tests/{index}/{field}'
+            row[field] = artifact
+        rows.append(row)
+    return jsonify(items=rows)
+
+
+@executor_bp.get('/api/attempts/<int:attempt_id>/questions/<int:question_id>/public-tests/<int:number>/<field>')
+@api_login_required
+def public_test_field(attempt_id, question_id, number, field):
+    question = public_test_question(attempt_id, question_id)
+    tests = (question.check_config or {}).get('tests', [])
+    if field not in ('input', 'expected') or not 1 <= number <= len(tests) or tests[number-1].get('hidden'): abort(404)
+    return Response(str(tests[number-1].get(field, '')), mimetype='text/plain')
 
 
 @executor_bp.route('/api/answers/<int:answer_id>/files', methods=['GET', 'POST'])

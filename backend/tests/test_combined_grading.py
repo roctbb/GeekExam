@@ -224,3 +224,40 @@ with patch('io_tests.IOTestExecutor', side_effect=AssertionError('Tests must not
         value=json.loads(completed.stdout)
         self.assertEqual(value['criteria'],self.grade(run_id)['criteria'])
         self.assertEqual(self.signed('POST',f'/api/executor/executions/{run_id}/result',value).status_code,200)
+
+    def test_actual_worker_public_failure_reaches_intermediate_report_with_skipped_tests(self):
+        backend=Path(__file__).resolve().parents[1]
+        executor=backend.parent.parent/'GeekExecutor'
+        if not (executor/'execution_worker.py').is_file(): self.skipTest('Sibling GeekExecutor is unavailable')
+        with self.app.app_context():
+            db.session.get(Attempt,1).finished_at=None;db.session.commit()
+        run_id=self.run_check(True)
+        snapshot=self.signed('GET',f'/api/executor/executions/{run_id}/input').json
+        script='''
+import json,sys
+from unittest.mock import patch
+from execution_worker import perform_execution
+value,grade=json.load(sys.stdin)
+reports=[]
+def callback(path,purpose,report):
+    reports.append(report)
+    return {'test_evidence':{}}
+with patch('io_tests.ExecutionContainer') as factory, patch('execution_worker.send_json',side_effect=callback), patch('execution_worker.upload_report_artifacts'), patch('bundle_grading.generate_text',return_value=json.dumps(grade)):
+    factory.return_value.__enter__.return_value.run.return_value='WRONG'
+    result=perform_execution(value,lambda *args,**kwargs:None)
+print(json.dumps(dict(report=reports[0],result=result,calls=factory.call_count)))
+'''
+        completed=subprocess.run([sys.executable,'-c',script],cwd=executor,
+            input=json.dumps([snapshot,self.grade(run_id,(0,0))]),text=True,capture_output=True,timeout=30)
+        self.assertEqual(completed.returncode,0,completed.stderr)
+        output=json.loads(completed.stdout)
+        self.assertEqual(output['calls'],1)
+        self.assertEqual(self.save_report(run_id,output['report']).status_code,200)
+        # Already visible during the AI stage, before its final callback.
+        view=self.client().get(f'/api/executions/{run_id}').json
+        self.assertEqual([test['verdict'] for test in view['report']['tests']],['wrong_answer','skipped'])
+        self.assertNotIn('SECRET',str(view))
+        self.assertEqual(self.signed('POST',f'/api/executor/executions/{run_id}/result',output['result']).status_code,200)
+        with self.app.app_context():
+            self.assertIsNone(db.session.get(Answer,1).points)
+            self.assertEqual(db.session.get(Answer,1).check_state,'pending')

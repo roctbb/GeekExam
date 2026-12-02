@@ -7,7 +7,7 @@ import { FontAwesomeIcon } from '@fortawesome/vue-fontawesome'
 import {
   faArrowDown, faArrowLeft, faArrowRight, faArrowUp, faChartColumn,
   faCheck, faChevronDown, faCircleCheck, faCircleHalfStroke, faCircleXmark, faClipboardList,
-  faClock, faClockRotateLeft, faEye, faFileArrowUp, faFlagCheckered, faFloppyDisk, faFolderOpen, faGear,
+  faClock, faClockRotateLeft, faCopy, faEye, faFileArrowUp, faFlagCheckered, faFloppyDisk, faFolderOpen, faGear,
   faKey, faMinus, faMoon, faPenToSquare, faPlay, faPlus, faRightFromBracket,
   faRightToBracket, faRotateRight, faStop, faSun, faTrashCan, faTriangleExclamation, faXmark,
 } from '@fortawesome/free-solid-svg-icons'
@@ -18,7 +18,7 @@ const icons = {
   'arrow-up': faArrowUp, 'chevron-down': faChevronDown, results: faChartColumn, check: faCheck,
   'circle-check': faCircleCheck, 'circle-half-stroke': faCircleHalfStroke,
   'circle-xmark': faCircleXmark, tests: faClipboardList, clock: faClock,
-  preview: faEye, upload: faFileArrowUp, finish: faFlagCheckered, save: faFloppyDisk,
+  preview: faEye, copy: faCopy, upload: faFileArrowUp, finish: faFlagCheckered, save: faFloppyDisk,
   open: faFolderOpen, key: faKey, minus: faMinus, moon: faMoon, edit: faPenToSquare,
   play: faPlay, plus: faPlus, logout: faRightFromBracket, login: faRightToBracket,
   retry: faRotateRight, stop: faStop, sun: faSun, delete: faTrashCan,

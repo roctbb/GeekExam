@@ -1,76 +1,113 @@
 <template>
-  <section v-if="run || error" class="mt-3 border-top pt-3">
+  <section v-if="run || error || publicTestsUrl" class="execution-result mt-3 border-top pt-2">
     <div v-if="error" class="alert alert-warning" role="status">{{ error }} <button type="button" class="btn btn-sm btn-outline-secondary" @click="load">Обновить</button></div>
-    <template v-if="run">
-      <div class="small mb-2" role="status" aria-live="polite">{{ phaseLabel }}<span v-if="progress?.total"> · {{ progress.completed }} из {{ progress.total }}</span></div>
-      <template v-if="showSource">
-        <details open class="mb-3"><summary>Отправленная версия решения</summary>
-          <pre v-if="run.answer?.text" class="ge-code mt-2">{{ run.answer.text }}</pre>
-          <p v-if="run.repository?.commit" class="small">Коммит {{ run.repository.commit }}</p>
-          <AttemptDownload v-if="run.repository?.archive?.download_url" :url="run.repository.archive.download_url">Скачать репозиторий</AttemptDownload>
-          <details v-for="file in run.files || []" :key="file.path" class="mt-2"><summary>{{ file.path }}</summary>
-            <pre v-if="file.artifact.type==='inline'" class="ge-code mt-2">{{ file.artifact.text }}</pre>
-            <AttemptDownload v-else :url="file.artifact.download_url" :filename="file.path">Скачать оригинал · {{ file.bytes }} байт</AttemptDownload>
-          </details>
-        </details>
-        <pre v-if="run.comment" class="ge-code">{{ run.comment }}</pre>
-      </template>
-      <div v-if="run.criteria?.length" class="mb-3">
-        <h6>Оценка по критериям</h6>
-        <div v-for="(criterion,i) in run.criteria" :key="i" class="border-top py-2">
-          <strong>{{ criterion.title }}: {{ criterion.points }} / {{ criterion.maximum }}</strong>
-          <p class="mb-0" style="white-space:pre-wrap">{{ criterion.comment }}</p>
-        </div>
+    <template v-if="run || publicTestsUrl">
+      <div class="execution-toolbar">
+        <ExecutionProgress v-if="run" :progress="progress || run.progress || {phase:run.state}" />
+        <button type="button" class="btn btn-sm btn-outline-secondary" @click="openReport(run?.execution_id || 'public-tests',publicMode?'public':'report')">{{ publicMode ? 'Публичные тесты' : 'Отчёт' }}</button>
       </div>
-      <div v-if="run.report?.tests?.length">
-        <h6>Тесты: {{ run.report.passed }} из {{ run.report.total }}</h6>
-        <p v-for="group in run.report.groups || []" :key="group.id" class="small mb-1">{{ group.name }}: пройдено {{ group.passed }} из {{ group.total }}, выполнено {{ group.executed }}</p>
-        <details v-for="test in run.report.tests" :key="test.number" class="border-top py-2">
-          <summary>Тест {{ test.number }} · {{ verdicts[test.verdict] || 'Ошибка проверки' }}<span v-if="!test.is_public" class="text-muted"> · скрытый</span></summary>
-          <template v-for="(label,key) in fields" :key="key"><div v-if="test[key]" class="mt-2"><strong class="small">{{ label }}</strong>
-            <pre v-if="test[key].type==='inline'" class="ge-code">{{ test[key].text || '(пусто)' }}</pre>
-            <AttemptDownload v-else :url="test[key].download_url">Скачать · {{ test[key].bytes }} байт</AttemptDownload>
-          </div></template>
-        </details>
-      </div>
-      <details v-if="showSource" class="mt-3" @toggle="historyToggle"><summary>История проверок</summary>
-        <div v-for="item in history" :key="item.execution_id" class="mt-2"><button type="button" class="btn btn-sm btn-outline-secondary" @click="inspect(item.execution_id)">{{ new Date(item.created_at).toLocaleString() }} · {{ phases[item.state] || item.state }}</button></div>
-        <button v-if="selected" type="button" class="btn btn-sm btn-outline-primary mt-2" @click="selected=null; load()">К последней проверке</button>
-      </details>
+      <nav v-if="pipeline.length" class="execution-pipeline" aria-label="История проверок">
+        <span class="pipeline-label">Запуски</span>
+        <ol><li v-for="(item,index) in pipeline" :key="item.execution_id">
+          <button type="button" :class="`pipeline-${outcome(item)}`" :aria-current="item.execution_id===(selectedId || run?.execution_id)?'true':undefined"
+            :aria-label="`Проверка №${item.number || index+1}: ${outcomeLabel(item)}`" :title="`${outcomeLabel(item)}${item.created_at?' · '+new Date(item.created_at).toLocaleString('ru-RU'):''}`"
+            @click="openReport(item.execution_id,'report')">
+            <span v-if="['queued','running'].includes(outcome(item))" class="spinner-border spinner-border-sm" aria-hidden="true" />
+            <AppIcon v-else :name="outcome(item)==='passed'?'circle-check':outcome(item)==='partial'?'circle-half-stroke':['error','failed'].includes(outcome(item))?'circle-xmark':'clock'" />
+            <span>{{ item.number || index+1 }}</span>
+          </button>
+        </li></ol>
+        <button v-if="hasMore" type="button" class="btn btn-sm btn-outline-secondary" :disabled="historyLoading" @click="fetchHistory(false)">Ещё</button>
+      </nav>
+      <p v-if="historyError" class="small text-danger mb-0">{{ historyError }} <button type="button" class="btn btn-link btn-sm" @click="fetchHistory(true)">Повторить</button></p>
     </template>
+    <ExecutionReportDialog v-if="selectedId" :key="selectedId" :run="viewedRun" :progress="viewedProgress" :loading="reportLoading" :error="reportError"
+      :number="history.find(item=>item.execution_id===selectedId)?.number" :public-tests="publicFixtures" :initial-tab="reportTab" :show-source="showSource" @close="closeReport" />
   </section>
 </template>
 <script setup>
 import {computed,onBeforeUnmount,ref,watch} from 'vue'
 import api from '../api'
-import AttemptDownload from './AttemptDownload.vue'
+import ExecutionReportDialog from './ExecutionReportDialog.vue'
+import ExecutionProgress from './ExecutionProgress.vue'
 import {subscribe} from '../utils/executionSocket'
-const props=defineProps({answerId:Number,executionId:String,showSource:{type:Boolean,default:true},checkState:String})
+import {createExecutionMonitor} from '../utils/executionMonitor'
+const props=defineProps({answerId:Number,executionId:String,showSource:{type:Boolean,default:true},checkState:String,publicTestsUrl:String})
 const emit=defineEmits(['updated'])
-const run=ref(null),progress=ref(null),error=ref(''),history=ref([]),selected=ref(null)
-const phases={queued:'В очереди',preparing:'Подготовка файлов',compiling:'Компиляция',testing:'Проверка тестов',grading:'Оценка ИИ',publishing:'Сохранение результата',completed:'Проверка завершена',error:'Ошибка проверки'}
-const verdicts={passed:'Пройден',wrong_answer:'Неверный ответ',skipped:'Не проверялось',compilation_error:'Ошибка компиляции',runtime_error:'Ошибка выполнения',time_limit_exceeded:'Превышено время',output_limit_exceeded:'Превышен вывод',error:'Ошибка проверки'}
-const fields={input:'Ввод',expected:'Ожидается',actual:'Получено',error:'Ошибка'}
-const phaseLabel=computed(()=>phases[progress.value?.phase || run.value?.state] || 'Проверяется')
-let stop=()=>{},generation=0,disposed=false
+const run=ref(null),progress=ref(null),error=ref(''),history=ref([]),selectedId=ref(null)
+const historyLoading=ref(false),historyError=ref(''),hasMore=ref(false)
+const detail=ref(null),detailProgress=ref(null),reportLoading=ref(false),reportError=ref('')
+const publicFixtures=ref([]),reportTab=ref('public')
+const publicMode=computed(()=>!!props.publicTestsUrl || Array.isArray(run.value?.public_tests) || !!run.value?.report?.tests?.length)
+const viewedRun=computed(()=>selectedId.value===run.value?.execution_id?run.value:detail.value)
+const viewedProgress=computed(()=>selectedId.value===run.value?.execution_id?progress.value:detailProgress.value)
+const pipeline=computed(()=>{
+  const items=history.value.map(item=>item.execution_id===run.value?.execution_id?{...item,state:run.value.state,outcome:run.value.outcome}:item)
+  if(run.value && !items.some(item=>item.execution_id===run.value.execution_id))items.unshift(run.value)
+  return items.reverse()
+})
+const outcome=item=>item.outcome || (['queued','running','error'].includes(item.state)?item.state:'completed')
+const outcomeLabel=item=>({queued:'В очереди',running:'Проверяется',passed:'Полный балл',partial:'Частичный балл',failed:'Не пройдено',error:'Ошибка проверки',completed:'Проверка завершена'}[outcome(item)])
+let stop=()=>{},stopDetail=()=>{},generation=0,detailGeneration=0,historyGeneration=0,page=0,disposed=false
 const completed=new Set()
-async function load(){
-  if(!props.answerId || selected.value)return
-  const ticket=++generation
-  try{const {data}=await api.execution(props.answerId);if(disposed || ticket!==generation)return
-    stop();run.value=data.execution===null?null:data;error.value='';progress.value=data.progress || null
-    if(!run.value)return
-    const finished=()=>{if(completed.has(data.execution_id))return;completed.add(data.execution_id);emit('updated');load()}
-    if(!['completed','error'].includes(data.state))stop=subscribe(data.subscription,event=>{progress.value=event;error.value=''},finished,
-      ()=>{error.value='Связь с проверкой прервана. Восстанавливаем подключение…'},async()=> (await api.execution(props.answerId)).data.subscription)
-  }catch{if(!disposed)error.value='Не удалось получить результат проверки.'}
+function closeReport(){detailGeneration++;stopDetail();stopDetail=()=>{};selectedId.value=null;detail.value=null;reportError.value=''}
+async function fetchHistory(reset=true){
+  if(!props.answerId || (!reset && historyLoading.value))return
+  const ticket=++historyGeneration,answerId=props.answerId,nextPage=reset?1:page+1
+  historyLoading.value=true
+  try{
+    const {data}=await api.executionHistory(answerId,nextPage)
+    if(disposed || ticket!==historyGeneration || props.answerId!==answerId)return
+    history.value=reset?data.items:[...history.value,...data.items.filter(item=>!history.value.some(old=>old.execution_id===item.execution_id))]
+    page=nextPage;hasMore.value=!!data.has_more;historyError.value=''
+  }catch{if(!disposed && ticket===historyGeneration)historyError.value='Не удалось загрузить историю.'}
+  finally{if(ticket===historyGeneration)historyLoading.value=false}
 }
-async function historyToggle(event){if(!event.target.open)return;try{history.value=(await api.executionHistory(props.answerId)).data.items}catch{error.value='Не удалось загрузить историю'}}
-async function inspect(id){const ticket=++generation;try{stop();selected.value=id;const {data}=await api.executionRun(id);if(disposed || ticket!==generation)return;run.value=data;progress.value=data.progress;error.value=''}catch{if(!disposed && ticket===generation)error.value='Не удалось открыть проверку'}}
-watch(()=>[props.answerId,props.executionId,props.checkState],()=>{selected.value=null;history.value=[];load()},{immediate:true})
-onBeforeUnmount(()=>{disposed=true;generation++;stop()})
+function load(){
+  if(!props.answerId)return
+  const ticket=++generation,answerId=props.answerId
+  stop()
+  const active=()=>!disposed && ticket===generation
+  const monitor=createExecutionMonitor({
+    fetchSnapshot:async()=>(await api.execution(answerId)).data,subscribe,
+    snapshot:data=>{if(active())run.value=data},
+    progress:event=>{if(active())progress.value=event},
+    error:failure=>{if(active())error.value=failure?'Связь с проверкой прервана. Автоматически обновляем статус…':''},
+    terminal:data=>{if(active() && !completed.has(data.execution_id)){completed.add(data.execution_id);fetchHistory(true);emit('updated')}},
+  })
+  stop=()=>monitor.stop()
+  monitor.start()
+}
+function openReport(id,tab='report'){
+  closeReport();selectedId.value=id
+  reportLoading.value=false;reportTab.value=tab;publicFixtures.value=[]
+  if(id==='public-tests'){
+    const ticket=++detailGeneration
+    reportLoading.value=true
+    api.publicTests(props.publicTestsUrl).then(({data})=>{if(!disposed && ticket===detailGeneration)publicFixtures.value=data.items})
+      .catch(()=>{if(!disposed && ticket===detailGeneration)reportError.value='Не удалось загрузить публичные тесты.'})
+      .finally(()=>{if(!disposed && ticket===detailGeneration)reportLoading.value=false})
+    return
+  }
+  if(id===run.value?.execution_id)return
+  const ticket=++detailGeneration
+  reportLoading.value=true;detailProgress.value=null
+  const active=()=>!disposed && ticket===detailGeneration
+  const monitor=createExecutionMonitor({
+    fetchSnapshot:async()=>(await api.executionRun(id)).data,subscribe,
+    snapshot:data=>{if(active()){detail.value=data;reportLoading.value=false;reportError.value=''}},
+    progress:event=>{if(active())detailProgress.value=event},
+    error:failure=>{if(active() && failure){reportLoading.value=false;reportError.value='Не удалось открыть проверку. Повторяем загрузку…'}},
+    terminal:()=>{if(active())fetchHistory(true)},
+  })
+  stopDetail=()=>monitor.stop();monitor.start()
+}
+watch(()=>[props.answerId,props.executionId],()=>{
+  closeReport();historyGeneration++;history.value=[];page=0;hasMore.value=false
+  run.value=null;progress.value=null;error.value='';fetchHistory(true);load()
+},{immediate:true})
+onBeforeUnmount(()=>{disposed=true;generation++;historyGeneration++;stop();closeReport()})
 </script>
 <style scoped>
-.ge-code { white-space:pre-wrap; overflow-wrap:anywhere; max-height:28rem; overflow:auto; }
-summary { cursor:pointer; }
+.execution-result{min-width:0}.execution-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:16px;flex-wrap:wrap}.execution-toolbar>.execution-progress{flex:1;min-width:180px}.execution-toolbar>button{font-size:12px;white-space:nowrap}.execution-pipeline{border-top:1px solid var(--bs-border-color)}.execution-pipeline{display:flex;align-items:center;gap:12px;padding:8px 0;min-width:0}.pipeline-label{font-size:12px;color:var(--bs-secondary-color);flex:none}.execution-pipeline ol{display:flex;list-style:none;padding:0;margin:0;overflow:auto;align-items:center;min-width:0}.execution-pipeline li{display:flex;align-items:center}.execution-pipeline li+li:before{content:'';width:14px;height:1px;background:var(--bs-border-color);flex:none}.execution-pipeline li button{display:flex;align-items:center;gap:6px;border:1px solid var(--bs-border-color);background:var(--bs-body-bg);color:var(--bs-secondary-color);border-radius:4px;padding:5px 8px;min-height:32px;white-space:nowrap;font-size:12px}.execution-pipeline li button[aria-current=true]{outline:2px solid currentColor;outline-offset:-1px}.execution-pipeline li button:hover,.execution-pipeline li button:focus-visible{background:var(--bs-tertiary-bg)}.execution-pipeline li .pipeline-passed{color:var(--bs-success)}.execution-pipeline li .pipeline-partial{color:var(--bs-warning-text-emphasis)}.execution-pipeline li .pipeline-failed,.execution-pipeline li .pipeline-error{color:var(--bs-danger)}.execution-pipeline li .pipeline-running,.execution-pipeline li .pipeline-queued{color:var(--bs-primary)}.spinner-border-sm{width:12px;height:12px}
 </style>

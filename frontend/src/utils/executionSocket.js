@@ -10,6 +10,7 @@ export function subscribe(subscription, update, terminal, disconnected, renew, c
     });
     socket.on('disconnect', () => {if (!closed && !finished) disconnected();});
     socket.on('connect_error', async () => {
+        if (closed || finished) return;
         disconnected();
         const expiry = typeof subscription.expires_at === 'number' ? subscription.expires_at * 1000 : Date.parse(subscription.expires_at);
         if (renewing || closed || !renew || expiry > Date.now()) return;

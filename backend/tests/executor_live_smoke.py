@@ -63,6 +63,7 @@ def main():
                 log = (temporary / (name + '.log')).open('w+')
                 logs.append(log)
                 processes.append(subprocess.Popen(command, cwd=cwd, env=env, stdout=log, stderr=log))
+                return processes[-1]
 
             start(['redis-server', '--bind', '127.0.0.1', '--port', str(redis_port), '--save', '', '--appendonly', 'no'], 'redis', ROOT, common)
             seed = '''from manage import app
@@ -74,7 +75,7 @@ with app.app_context():
     t = Test(id=1, title='Live', created_by=1, is_active=True, code='LIVE')
     v = Variant(id=1, title='A', test=t)
     q = Question(id=1, variant=v, title='Program', body='Print a byte', type='code_input', max_points=3,
-        check_type='docker', check_config=dict(lang='brainfuck', submission_modes=['files'], score_step=.5,
+        check_type='docker', allow_intermediate_check=True, check_config=dict(lang='brainfuck', submission_modes=['files'], score_step=.5,
             tests=[dict(input='', expected='\\x03'), dict(input='SECRET INPUT' * 12000, expected='\\x04', hidden=True)]))
     a = Attempt(id=1, test=t, variant=v, user_id=2, max_points=3)
     answer = Answer(id=1, attempt=a, question=q, value=None)
@@ -85,7 +86,6 @@ with app.app_context():
             start([sys.executable, '-m', 'gunicorn', '--bind', f'127.0.0.1:{exam_port}', '--worker-class', 'eventlet', '--workers', '1', 'app:app'], 'exam-http', ROOT, exam_env)
             start([sys.executable, '-m', 'gunicorn', '--bind', f'127.0.0.1:{executor_port}', '--worker-class', 'gthread', '--threads', '8', '--workers', '1', 'executor_server:app'], 'executor-http', executor, executor_env)
             start([sys.executable, '-m', 'celery', '-A', 'celery_app.celery', 'worker', '--pool=solo', '--loglevel=WARNING'], 'exam-worker', ROOT, exam_env)
-            start([sys.executable, '-m', 'celery', '-A', 'executor_queue.celery', 'worker', '--pool=solo', '--loglevel=WARNING'], 'executor-worker', executor, executor_env)
             for url, status in ((exam_url + '/api/me', 401), (executor_url + '/health', 200)):
                 for _ in range(100):
                     try:
@@ -118,6 +118,7 @@ with app.app_context():
 
             socket_client.connect(executor_url, namespaces=['/executions'], transports=['websocket'], auth={'token': link['subscription']['token']}, wait_timeout=10)
             assert socket_client.transport() == 'websocket'
+            worker = start([sys.executable, '-m', 'celery', '-A', 'executor_queue.celery', 'worker', '--pool=solo', '--loglevel=WARNING'], 'executor-worker', executor, executor_env)
             assert done.wait(45), 'No terminal WebSocket event'
             assert events[-1]['phase'] == 'completed', events
             path = f'/api/executions/{link["execution_id"]}'
@@ -132,9 +133,42 @@ with app.app_context():
                 assert database.execute('SELECT points, check_state FROM answers WHERE id=1').fetchone() == (1.5, 'checked')
                 assert database.execute('SELECT total_points, is_checked FROM attempts WHERE id=1').fetchone() == (1.5, 1)
                 assert database.execute('SELECT applied, result_hash IS NOT NULL FROM execution_runs').fetchone() == (1, 1)
-            assert all(set(event) <= {'execution_id', 'sequence', 'phase', 'completed', 'total'} for event in events)
+            assert all(set(event) <= {'execution_id', 'sequence', 'phase', 'completed', 'total', 'current_test'} for event in events)
+            assert events[0]['phase'] == 'queued'
+            assert [event['current_test'] for event in events if 'current_test' in event] == [1, 2]
             print('GeekExam live smoke passed: file upload -> finish/subscription -> Celery -> signed large artifacts -> GeekExecutor -> callback -> fractional grade -> direct WebSocket.')
             print('Phases: ' + ', '.join(event['phase'] for event in events))
+            socket_client.disconnect()
+            worker.terminate(); worker.wait(timeout=10); processes.remove(worker)
+            subprocess.run([sys.executable, '-c', '''from manage import app
+from models import db, User, Attempt, Answer
+with app.app_context():
+    db.session.add(User(id=3,name='Intermediate student',role='student'))
+    db.session.add(Attempt(id=2,test_id=1,variant_id=1,user_id=3,max_points=3))
+    db.session.add(Answer(id=2,attempt_id=2,question_id=1,value=None))
+    db.session.commit()
+'''], cwd=ROOT, env=exam_env, check=True, stdout=subprocess.DEVNULL)
+            student = login(3, 'student')
+            uploaded = student.post(exam_url + '/api/answers/2/files', files={'file': ('bad.bf', b'++++.')}, timeout=5)
+            assert uploaded.status_code == 201, uploaded.text
+            saved = student.put(exam_url + '/api/answers/2', json=dict(value=dict(mode='files', files=[dict(upload_id=uploaded.json()['id'])])), timeout=5)
+            assert saved.status_code == 200, saved.text
+            checked = student.post(exam_url + '/api/answers/2/check', timeout=10)
+            assert checked.status_code == 200, checked.text
+            link = checked.json()['executions'][0]
+            events.clear(); done.clear()
+            socket_client.connect(executor_url, namespaces=['/executions'], transports=['websocket'], auth={'token':link['subscription']['token']}, wait_timeout=10)
+            start([sys.executable, '-m', 'celery', '-A', 'executor_queue.celery', 'worker', '--pool=solo', '--loglevel=WARNING'], 'executor-worker-intermediate', executor, executor_env)
+            assert done.wait(45), 'No intermediate terminal WebSocket event'
+            view = student.get(exam_url + '/api/executions/' + link['execution_id'], timeout=5).json()
+            assert [row['verdict'] for row in view['report']['tests']] == ['wrong_answer', 'skipped'], view
+            assert view['report']['tests'][0]['expected']['text'] == '\x03'
+            assert view['report']['tests'][0]['actual']['text'] == '\x04'
+            assert 'expected' not in view['report']['tests'][1] and 'SECRET INPUT' not in json.dumps(view)
+            assert [event['current_test'] for event in events if 'current_test' in event] == [1]
+            with sqlite3.connect(temporary / 'exam.sqlite') as database:
+                assert database.execute('SELECT points, check_state FROM answers WHERE id=2').fetchone() == (None, 'pending')
+            print('Intermediate smoke passed: worker queue/progress -> failed public test visible -> hidden test skipped -> draft remains editable.')
     except Exception:
         for log in logs:
             log.flush(); log.seek(0); print(log.read()[-3500:], file=sys.stderr)

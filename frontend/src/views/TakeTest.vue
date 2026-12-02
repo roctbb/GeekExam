@@ -92,7 +92,8 @@
           <ResetTemplateButton v-if="currentQuestion.type === 'code_input' && (!usesSubmission(currentQuestion) || currentAnswer.value?.mode === 'code')" :question="currentQuestion" :model-value="currentAnswer.value"
             :readonly="uploading || answerReadonly || !!currentAnswerSizeError" @update:modelValue="onAnswerUpdate" />
         </div>
-        <ExecutionResult v-if="executionId(currentQuestion.id)" :answer-id="currentAnswer.id" :execution-id="executionId(currentQuestion.id)" :check-state="currentAnswer.check_state" @updated="live?.refresh()" />
+        <ExecutionResult v-if="executionId(currentQuestion.id) || ['docker','tests_then_ai'].includes(currentQuestion.check_type)" :answer-id="currentAnswer.id" :execution-id="executionId(currentQuestion.id)" :check-state="currentAnswer.check_state"
+          :public-tests-url="['docker','tests_then_ai'].includes(currentQuestion.check_type) ? `/api/attempts/${store.attempt.id}/questions/${currentQuestion.id}/public-tests` : undefined" @updated="live?.refresh()" />
         <div class="d-flex justify-content-between mt-3">
           <button class="btn btn-outline-secondary btn-sm" :disabled="uploading || activeTab === 0" @click="activeTab--"><AppIcon name="arrow-left" />Назад</button>
           <button class="btn btn-outline-secondary btn-sm" :disabled="uploading || activeTab === store.attempt.questions.length - 1" @click="activeTab++">Далее<AppIcon name="arrow-right" class="ge-icon-trailing" /></button>

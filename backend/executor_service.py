@@ -235,9 +235,12 @@ def progress(run_id, value):
             or value.get('phase') not in phases or type(value.get('completed')) is not int
             or type(value.get('total')) is not int or not 0 <= value['completed'] <= value['total'] <= 200):
         abort(422)
+    if 'current_test' in value and (value['phase'] != 'testing' or type(value['current_test']) is not int
+            or not 1 <= value['current_test'] <= value['total']):
+        abort(422, 'Invalid current test')
     db.session.query(ExecutionRun).filter(ExecutionRun.id == run_id, ExecutionRun.finished_at.is_(None),
         ExecutionRun.sequence < value['sequence']).update(dict(sequence=value['sequence'], state='running',
-        progress={k: value[k] for k in ('phase', 'completed', 'total')}))
+        progress={k: value[k] for k in ('phase', 'completed', 'total', 'current_test') if k in value}))
     db.session.commit()
 
 
@@ -367,9 +370,24 @@ def accept_result(run_id, value, digest):
             _finalize_attempt_if_done_inner(attempt.id)
 
 
+def execution_outcome(state, result_state=None, points=None):
+    if state == 'error': return 'error'
+    if state == 'queued': return 'queued'
+    if state != 'completed': return 'running'
+    if result_state == 'done': return 'passed'
+    return 'partial' if points and points > 0 else 'failed'
+
+
 def run_view(run, user_id, teacher=False):
     value = dict(execution_id=run.id, state=run.state, progress=run.progress, sequence=run.sequence,
                  applied=run.applied, subscription=transport.subscription(run.id, user_id))
+    result = run.result or {}
+    value['created_at'] = run.created_at.isoformat() + 'Z'
+    value['outcome'] = execution_outcome(run.state, result.get('state'), result.get('points'))
+    if run.snapshot['task']['check_type'] in ('tests', 'tests_then_ai'):
+        value['public_tests'] = [dict(number=index + 1, is_public=True, input=test['input'], expected=test['output'])
+            for index, test in enumerate(run.snapshot['task']['test_config']['tests'])
+            if is_public_test(test) and isinstance(test.get('input'), dict) and isinstance(test.get('output'), dict)]
     value['answer'] = run.snapshot.get('answer')
     value['files'] = [dict(path=file['name'], bytes=file['artifact']['bytes'], artifact=file['artifact']) for file in run.snapshot['files']]
     if run.snapshot.get('repository'):

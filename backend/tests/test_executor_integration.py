@@ -220,6 +220,55 @@ class ExecutorIntegrationTests(unittest.TestCase):
         self.signed('POST', path, progress, purpose='execution-progress')
         with self.app.app_context(): self.assertEqual(db.session.get(ExecutionRun, run_id).state, 'completed')
 
+    def test_worker_current_test_is_preserved_and_validated(self):
+        run_id = self.run_check()
+        path = f'/api/executor/executions/{run_id}/progress'
+        value = dict(execution_id=run_id, sequence=1, phase='testing', completed=0, total=2, current_test=2)
+        self.assertEqual(self.signed('POST', path, value, purpose='execution-progress').status_code, 200)
+        view = self.client().get(f'/api/executions/{run_id}').json
+        self.assertEqual(view['progress']['current_test'], 2)
+        for invalid in (True, 0, 3, '2'):
+            self.assertEqual(self.signed('POST', path, dict(value, sequence=2, current_test=invalid), purpose='execution-progress').status_code, 422)
+        self.assertEqual(self.signed('POST', path, dict(value, sequence=2, phase='compiling'), purpose='execution-progress').status_code, 422)
+        value.update(sequence=2, phase='grading'); del value['current_test']
+        self.assertEqual(self.signed('POST', path, value, purpose='execution-progress').status_code, 200)
+        self.assertNotIn('current_test', self.client().get(f'/api/executions/{run_id}').json['progress'])
+
+    def test_pipeline_history_has_ordered_outcomes_without_private_results(self):
+        for points, state in ((1,'partially done'),(0,'partially done'),(2,'done')):
+            run_id=self.run_check() if points==1 else self.client(1,'teacher').post('/api/answers/1/recheck').json['executions'][0]['execution_id']
+            result=self.result(run_id,points);result['state']=state
+            self.assertEqual(self.signed('POST',f'/api/executor/executions/{run_id}/result',result).status_code,200)
+        response=self.client().get('/api/answers/1/executions')
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual([item['number'] for item in response.json['items']],[3,2,1])
+        self.assertEqual([item['outcome'] for item in response.json['items']],['passed','failed','partial'])
+        self.assertEqual(response.json['total'],3)
+        self.assertNotIn('SECRET',response.text)
+        self.assertNotIn('report',response.text)
+        self.assertEqual(self.client(3).get('/api/answers/1/executions').status_code,403)
+
+    def test_public_fixtures_are_visible_before_execution_without_hidden_tests(self):
+        path='/api/attempts/1/questions/1/public-tests'
+        response=self.client().get(path)
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(len(response.json['items']),1)
+        self.assertEqual(response.json['items'][0]['input']['text'],'1')
+        self.assertNotIn('SECRET',response.text)
+        self.assertEqual(self.client(3).get(path).status_code,403)
+        self.assertEqual(self.client().get(path+'/2/input').status_code,404)
+        self.assertEqual(self.client().get(path+'/1/actual').status_code,404)
+        with self.app.app_context():
+            q=db.session.get(Question,1);cfg=copy.deepcopy(q.check_config)
+            cfg['tests'][0]['input']='  строка\n'*20000;q.check_config=cfg;db.session.commit()
+        artifact=self.client().get(path).json['items'][0]['input']
+        self.assertEqual(artifact['type'],'blob')
+        self.assertEqual(self.client().get(artifact['download_url']).data.decode(),'  строка\n'*20000)
+        run_id=self.run_check()
+        fixtures=self.client().get(f'/api/executions/{run_id}').json['public_tests']
+        self.assertEqual(len(fixtures),1)
+        self.assertEqual(self.client().get(fixtures[0]['input']['download_url']).data.decode(),'  строка\n'*20000)
+
     def test_large_artifact_transfer_and_hidden_output_download_access(self):
         with self.app.app_context():
             question = db.session.get(Question, 1)
