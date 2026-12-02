@@ -51,7 +51,7 @@ def mark_locked_attempt_finished(attempt, now=None):
         if answer.check_state not in ('pending', 'checking'):
             continue
         q = answer.question
-        if q.check_type in ('docker', 'ai') and answer.value is not None:
+        if q.check_type in ('docker', 'ai', 'tests_then_ai') and answer.value is not None:
             try:
                 with db.session.begin_nested():
                     submit(answer.id, answer.value, q.check_config, q.body, q.check_type, q.max_points, commit=False)

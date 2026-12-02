@@ -177,7 +177,7 @@ def _attempt_detail(attempt, include_check_config=False):
             'allow_intermediate_check': q.allow_intermediate_check,
             'files_url': f'/api/attempts/{attempt.id}/questions/{q.id}/files',
         }
-        if q.check_type in ('ai', 'docker', 'manual'):
+        if q.check_type in ('ai', 'docker', 'tests_then_ai', 'manual'):
             cfg = q.check_config or {}
             question['submission_config'] = {key: cfg[key] for key in ('lang','allowed_languages','submission_modes',
                 'allowed_extensions','entrypoint','max_files','max_file_bytes','max_total_bytes') if key in cfg}
@@ -398,7 +398,7 @@ def recheck_attempt(attempt_id):
             question = answer.question
             if question.check_type == 'manual' or answer.check_state == 'checking': continue
             GradeAction.record(answer, current_user_id(), 'recheck')
-            if question.check_type in ('ai', 'docker'):
+            if question.check_type in ('ai', 'docker', 'tests_then_ai'):
                 before = answer.latest_execution_id
                 submit(answer.id, answer.value, question.check_config, question.body, question.check_type, question.max_points, commit=False)
                 if answer.latest_execution_id != before: native.append(answer.latest_execution_id)

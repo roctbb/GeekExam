@@ -105,7 +105,7 @@ def intermediate_check(answer_id):
 
     if answer.check_state != 'pending':
         return jsonify({'error': 'Проверка уже выполняется'}), 422
-    if answer.question.check_type in ('docker', 'ai'):
+    if answer.question.check_type in ('docker', 'ai', 'tests_then_ai'):
         from executor_service import submit, execution_links
         try:
             submit(answer.id, answer.value, answer.question.check_config, answer.question.body, answer.question.check_type, answer.question.max_points)
@@ -124,14 +124,14 @@ def intermediate_check(answer_id):
 @answers_bp.route('/api/answers/<int:answer_id>/recheck', methods=['POST'])
 @teacher_required
 def recheck_answer(answer_id):
-    """Teacher-triggered re-check for async check types (ai, docker)."""
+    """Teacher-triggered re-check for asynchronous execution modes."""
     answer, attempt = _locked_answer(answer_id)
     if not attempt.finished_at:
         return jsonify({'error': 'Перепроверка доступна только для завершённых работ'}), 422
     question = answer.question
     from checkers.registry import is_async_check
     if not is_async_check(question.check_type):
-        return jsonify({'error': 'Перепроверка доступна только для ai/docker вопросов'}), 422
+        return jsonify({'error': 'Перепроверка доступна только для ai/docker/tests_then_ai вопросов'}), 422
 
     if answer.check_state == 'checking':
         return jsonify({'error': 'Проверка уже выполняется'}), 422

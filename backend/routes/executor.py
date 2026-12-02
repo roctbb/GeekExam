@@ -59,6 +59,14 @@ def execution_progress(execution_id):
     return jsonify(state='ok')
 
 
+@executor_bp.post('/api/executor/executions/<execution_id>/test-report')
+def execution_test_report(execution_id):
+    from executor_combined import accept_test_report, test_evidence
+    value, digest = read_json('execution-test-report')
+    report = accept_test_report(execution_id, value, digest)
+    return jsonify(test_evidence=test_evidence(report))
+
+
 @executor_bp.post('/api/executor/executions/<execution_id>/result')
 def execution_result(execution_id):
     value, digest = read_json('execution-result')
@@ -143,9 +151,10 @@ def result_artifact(execution_id, digest):
     if current_role() in ('teacher', 'admin'):
         allowed.update(transport.artifact_ids(run.snapshot))
         allowed.update(transport.artifact_ids(run.result))
+        allowed.update(transport.artifact_ids(run.test_report))
     else:
         tests = run.snapshot['task'].get('test_config', {}).get('tests', [])
-        for index, detail in enumerate(service.saved_report(run.result or {}).get('tests', [])):
+        for index, detail in enumerate((run.test_report or service.saved_report(run.result or {})).get('tests', [])):
             if index < len(tests) and service.is_public_test(tests[index]): allowed.update(transport.artifact_ids(detail))
             elif detail.get('verdict') == 'compilation_error': allowed.update(transport.artifact_ids(detail.get('error')))
     if digest not in allowed: abort(403)

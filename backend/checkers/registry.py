@@ -6,6 +6,7 @@ CHECK_TYPES = {
     'exact': ExactChecker,
     'checker': PythonChecker,
     'docker': DockerChecker,
+    'tests_then_ai': DockerChecker,
     'ai': DockerChecker,  # AI and Docker share the immutable execution protocol.
     'manual': None,       # No auto-check
 }
@@ -21,4 +22,4 @@ def get_checker(check_type):
 
 
 def is_async_check(check_type):
-    return check_type in ('docker', 'ai')
+    return check_type in ('docker', 'ai', 'tests_then_ai')

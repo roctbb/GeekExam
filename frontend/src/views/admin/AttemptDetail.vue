@@ -144,7 +144,7 @@ function answer(qid) { return attempt.value?.answers?.find(a => a.question_id ==
 function optionLabel(q, value) { return String(q.ui_config?.options?.find(o => o.value === value)?.label ?? value ?? '—') }
 function markdownInline(source) { return renderMarkdown(source, { inline: true }) }
 function isAutoCheck(q) { return q.check_type !== 'manual' }
-function isAsyncCheck(q) { return q.check_type === 'ai' || q.check_type === 'docker' }
+function isAsyncCheck(q) { return ['ai', 'docker', 'tests_then_ai'].includes(q.check_type) }
 function formatScore(value) { return Number.isInteger(value) ? value : Number(value).toFixed(2) }
 
 const canRecheckAttempt = computed(() => {

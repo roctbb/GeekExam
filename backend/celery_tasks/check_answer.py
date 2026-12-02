@@ -238,7 +238,7 @@ def recover_pending_answers():
     from models import db, Answer, Attempt, Question
     from attempt_lifecycle import lock_answer
     with _get_app().app_context():
-        native = ('manual', 'docker', 'ai')
+        native = ('manual', 'docker', 'ai', 'tests_then_ai')
         # A recent checking row may still have a worker. Completion checks the
         # token under the answer lock, so a delayed delivery cannot undo a grade.
         cutoff = datetime.utcnow() - timedelta(minutes=2)

@@ -32,7 +32,7 @@ def task_files(question_id, attempt):
 
 def make_snapshot(run_id, submission_id, answer, question, attempt):
     from executor_validation import validate_executor_config, default_language
-    validate_executor_config(dict(check_type=question.check_type, check_config=question.check_config, type=question.type, ui_config=question.ui_config))
+    validate_executor_config(dict(check_type=question.check_type, check_config=question.check_config, type=question.type, ui_config=question.ui_config, max_points=question.max_points))
     cfg = deepcopy(question.check_config or {})
     cfg.setdefault('lang', default_language(question.check_type, cfg, question.ui_config))
     value = deepcopy(answer.value or {})
@@ -43,9 +43,9 @@ def make_snapshot(run_id, submission_id, answer, question, attempt):
     modes = cfg.get('submission_modes', ['code', 'project', 'files', 'repository'] if question.type in ('code_input', 'interactive') else ['text', 'files'])
     if mode not in modes:
         raise ValueError('Submission mode is not allowed')
-    language = cfg.get('lang', 'python' if question.check_type == 'docker' else 'text')
+    language = cfg.get('lang', 'python' if question.check_type in ('docker', 'tests_then_ai') else 'text')
     language = value.get('lang', language)
-    if language not in cfg.get('allowed_languages', [cfg.get('lang', 'python' if question.check_type == 'docker' else 'text')]):
+    if language not in cfg.get('allowed_languages', [cfg.get('lang', 'python' if question.check_type in ('docker', 'tests_then_ai') else 'text')]):
         raise ValueError('Language is not allowed')
     files = []
     if mode == 'repository':
@@ -75,7 +75,7 @@ def make_snapshot(run_id, submission_id, answer, question, attempt):
             raise ValueError('Read-only starter was modified')
         if not existing and mode != 'repository': files.append(dict(name=file['name'], artifact=file['artifact']))
     validate_files(files, cfg, allow_empty=mode == 'repository')
-    if question.check_type == 'docker':
+    if question.check_type in ('docker', 'tests_then_ai'):
         tests = cfg.get('tests', [])
         if not isinstance(tests, list) or not 1 <= len(tests) <= 200:
             raise ValueError('Expected 1..200 tests')
@@ -85,6 +85,7 @@ def make_snapshot(run_id, submission_id, answer, question, attempt):
             row = dict(input=transport.inline(str(test.get('input', ''))),
                        output=transport.inline(str(test.get('expected', ''))),
                        is_public=not bool(test.get('hidden', False)))
+            if question.check_type == 'tests_then_ai': row['group'] = test['group']
             if test.get('name'): row['name'] = test['name']
             if 'time_limit_ms' in test: row['time_limit'] = test['time_limit_ms'] / 1000
             elif 'time_limit' in test: row['time_limit'] = test['time_limit']
@@ -94,6 +95,15 @@ def make_snapshot(run_id, submission_id, answer, question, attempt):
         points = len(tests)
         check_type = 'tests'
         instructions = ''
+        if question.check_type == 'tests_then_ai':
+            step = score_step(cfg)
+            points = int(question.max_points / step)
+            check_type = 'tests_then_ai'
+            test_config.update(scoring='diagnostic', groups=[dict(id=g['id'], name=g['name'].strip()) for g in cfg['groups']])
+            test_config.update({k: cfg[k] for k in ('memory_limit', 'output_limit', 'process_limit', 'disable_swap') if k in cfg})
+            instructions = cfg.get('prompt', cfg.get('private_instructions', ''))
+            if step != 1:
+                instructions += f'\nМашинная шкала: веса критериев и итог умножены на {1 / step:g}. Оценивай по переданным maximum целыми баллами; платформа пересчитает их обратно.'
     else:
         step = score_step(cfg)
         points = int(question.max_points / step)
@@ -105,7 +115,10 @@ def make_snapshot(run_id, submission_id, answer, question, attempt):
                 course_id=attempt.test_id, language=language, files=files,
                 answer=dict(mode=mode, text=value.get('text', '')),
                 task=dict(name=question.title, language=language, points=points, public_text=question.body or '',
-                          check_type=check_type, test_mode='io', test_config=test_config if check_type == 'tests' else cfg,
+                          check_type=check_type, test_mode='io', test_config=test_config if check_type in ('tests', 'tests_then_ai') else cfg,
+                          **(dict(grading_format='criteria-v1', rubric_criteria=[dict(title=r['title'].strip(),
+                              maximum=int(r['maximum'] / score_step(cfg)), description=r.get('description', ''))
+                              for r in cfg['rubric_criteria']]) if check_type == 'tests_then_ai' else {}),
                           private_instructions=instructions, reference_answer=cfg.get('reference_answer', ''),
                           gpt_model=cfg.get('gpt_model'), entrypoint=cfg.get('entrypoint'), task_files=attachments),
                 grading=dict(max_points=question.max_points, score_step=score_step(cfg), check_type=question.check_type),
@@ -200,15 +213,18 @@ def input_snapshot(run):
     value = deepcopy(run.snapshot)
     value.pop('grading', None)
     value.pop('repository', None)
+    if run.test_report:
+        from executor_combined import test_evidence
+        value['test_evidence'] = test_evidence(run.test_report)
     return transport.with_urls(value, run.id)
 
 
 def public_check_config(question):
     cfg = deepcopy(question.check_config or {})
-    if question.check_type not in ('ai', 'docker'): return cfg
+    if question.check_type not in ('ai', 'docker', 'tests_then_ai'): return cfg
     public = {k: cfg[k] for k in ('lang', 'allowed_languages', 'submission_modes', 'allowed_extensions',
         'entrypoint', 'max_files', 'max_file_bytes', 'max_total_bytes', 'score_step') if k in cfg}
-    if question.check_type == 'docker':
+    if question.check_type in ('docker', 'tests_then_ai'):
         public['tests'] = [dict(name=row.get('name'), hidden=True) if row.get('hidden') else row for row in cfg.get('tests', [])]
     return public
 
@@ -295,6 +311,9 @@ def accept_result(run_id, value, digest):
             or not isinstance(value.get('comment'), str) or len(value['comment'].encode()) > 200000):
         abort(422)
     validate_fields(value)
+    if run.snapshot['task']['check_type'] == 'tests_then_ai':
+        from executor_combined import validate_criteria
+        validate_criteria(run, value)
     if run.snapshot['task']['check_type'] == 'tests' and value['state'] != 'execution error':
         report = value.get('report', {})
         if not isinstance(report, dict): abort(422, 'Invalid IO report')
@@ -312,15 +331,15 @@ def accept_result(run_id, value, digest):
     run.result_hash = digest
     run.finished_at = datetime.utcnow()
     run.state = 'error' if value['state'] == 'execution error' else 'completed'
-    run.progress = dict(phase=run.state, completed=value.get('report', {}).get('total', 0),
-                        total=value.get('report', {}).get('total', 0))
+    report = run.test_report or value.get('report', {})
+    run.progress = dict(phase=run.state, completed=report.get('total', 0), total=report.get('total', 0))
     payload = None
     if (answer and attempt and answer.latest_execution_id == run.id and answer.check_state == 'checking'
             and answer_fingerprint(answer.value) == run.fingerprint):
         cfg = run.snapshot['grading']
         points = round_points(cfg['max_points'] * value['points'] / maximum if maximum else 0, cfg)
-        error = value['state'] == 'execution error' or any(test.get('verdict') == 'compilation_error'
-                                                        for test in value.get('report', {}).get('tests', []))
+        error = value['state'] == 'execution error' or (run.snapshot['task']['check_type'] == 'tests' and any(test.get('verdict') == 'compilation_error'
+                                                        for test in value.get('report', {}).get('tests', [])))
         comment = public_comment(value, run.snapshot)
         if attempt.finished_at:
             if value['state'] != 'execution error': answer.points = 0 if error else points
@@ -357,15 +376,21 @@ def run_view(run, user_id, teacher=False):
         repository = run.snapshot['repository']
         value['repository'] = {key: repository[key] for key in ('url', 'ref', 'commit') if key in repository}
         if repository.get('archive'): value['repository']['archive'] = repository['archive']
-    if run.result:
-        value['comment'] = public_comment(run.result, run.snapshot)
-        report = saved_report(run.result)
+    if run.result or run.test_report:
+        value['comment'] = public_comment(run.result, run.snapshot) if run.result else ''
+        report = run.test_report or saved_report(run.result)
+        if run.result and run.snapshot['task']['check_type'] == 'tests_then_ai' and 'criteria' in run.result:
+            step = run.snapshot['grading']['score_step']
+            value['criteria'] = [dict(title=r['title'], points=r['points'] * step,
+                maximum=r['maximum'] * step, comment=r['comment']) for r in run.result['criteria']]
         value['report'] = {k: report.get(k) for k in ('passed', 'total')}
+        if 'groups' in report: value['report']['groups'] = report['groups']
         tests = run.snapshot['task'].get('test_config', {}).get('tests', [])
         details = []
         for index, item in enumerate(report.get('tests', [])):
             public = index < len(tests) and is_public_test(tests[index])
             row = dict(number=index + 1, verdict=item.get('verdict'), is_public=public)
+            if item.get('group'): row['group'] = item['group']
             if teacher or public:
                 row.update({key: item[key] for key in ('input', 'expected', 'actual', 'error') if key in item})
             elif item.get('verdict') == 'compilation_error':

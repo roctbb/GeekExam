@@ -11,6 +11,8 @@ class ExecutionRun(db.Model):
     fingerprint = db.Column(db.String(64), nullable=False)
     snapshot = db.deferred(db.Column(db.JSON, nullable=False))
     result = db.deferred(db.Column(db.JSON, nullable=True))
+    test_report = db.deferred(db.Column(db.JSON, nullable=True))
+    test_report_hash = db.Column(db.String(64), nullable=True)
     result_hash = db.Column(db.String(64), nullable=True)
     state = db.Column(db.String(30), nullable=False, default='queued')
     progress = db.Column(db.JSON, nullable=True)

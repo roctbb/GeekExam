@@ -17,11 +17,11 @@ def validate_answer(value, question):
     if value is None:
         return
     kind = question.type
-    if kind == 'interactive' and question.check_type not in ('ai', 'docker'):
+    if kind == 'interactive' and question.check_type not in ('ai', 'docker', 'tests_then_ai'):
         return
     if not isinstance(value, dict):
         raise ValueError('Ответ должен быть объектом JSON')
-    if kind in ('text_input', 'code_input') or question.check_type in ('ai', 'docker'):
+    if kind in ('text_input', 'code_input') or question.check_type in ('ai', 'docker', 'tests_then_ai'):
         for key in ('text', 'code', 'lang'):
             if key in value and not isinstance(value[key], str):
                 raise ValueError(f'Поле {key} должно быть строкой')

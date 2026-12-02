@@ -96,11 +96,11 @@ const answers = reactive({})
 
 const currentVariant = computed(() => test.value?.variants?.[activeVariant.value] || null)
 const currentQuestion = computed(() => currentVariant.value?.questions?.[activeTab.value] || null)
-const usesSubmission=q=>!!q && ['ai','docker','manual'].includes(q.check_type)
+const usesSubmission=q=>!!q && ['ai','docker','tests_then_ai','manual'].includes(q.check_type)
 const previewQuestion=computed(()=>{
   const q=currentQuestion.value
   if(!usesSubmission(q))return q
-  const config=q.check_config || {},lang=config.lang || (q.check_type==='docker'?'python':'text')
+  const config=q.check_config || {},lang=config.lang || (['docker','tests_then_ai'].includes(q.check_type)?'python':'text')
   return {...q,submission_config:{...config,lang,allowed_languages:config.allowed_languages || [lang],submission_modes:config.submission_modes || (q.type==='code_input'?['files','code','project','repository']:['text','files'])}}
 })
 const progressPct = computed(() => {

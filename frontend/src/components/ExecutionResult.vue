@@ -15,8 +15,16 @@
         </details>
         <pre v-if="run.comment" class="ge-code">{{ run.comment }}</pre>
       </template>
+      <div v-if="run.criteria?.length" class="mb-3">
+        <h6>Оценка по критериям</h6>
+        <div v-for="(criterion,i) in run.criteria" :key="i" class="border-top py-2">
+          <strong>{{ criterion.title }}: {{ criterion.points }} / {{ criterion.maximum }}</strong>
+          <p class="mb-0" style="white-space:pre-wrap">{{ criterion.comment }}</p>
+        </div>
+      </div>
       <div v-if="run.report?.tests?.length">
         <h6>Тесты: {{ run.report.passed }} из {{ run.report.total }}</h6>
+        <p v-for="group in run.report.groups || []" :key="group.id" class="small mb-1">{{ group.name }}: пройдено {{ group.passed }} из {{ group.total }}, выполнено {{ group.executed }}</p>
         <details v-for="test in run.report.tests" :key="test.number" class="border-top py-2">
           <summary>Тест {{ test.number }} · {{ verdicts[test.verdict] || 'Ошибка проверки' }}<span v-if="!test.is_public" class="text-muted"> · скрытый</span></summary>
           <template v-for="(label,key) in fields" :key="key"><div v-if="test[key]" class="mt-2"><strong class="small">{{ label }}</strong>

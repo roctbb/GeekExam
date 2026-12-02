@@ -186,9 +186,9 @@ const jsonInput = ref(null)
 const uid = ref(1)
 
 const questionTypeOptions = ['text_input', 'code_input', 'true_false_table', 'interactive', 'multi_input', 'choice_table', 'matrix_input']
-const checkTypeOptions = ['exact', 'checker', 'docker', 'ai', 'manual']
+const checkTypeOptions = ['exact', 'checker', 'docker', 'tests_then_ai', 'ai', 'manual']
 const questionTypeLabels = { text_input: 'Текстовый ответ', code_input: 'Программный код', true_false_table: 'Верно / неверно', interactive: 'Интерактивное задание', multi_input: 'Несколько полей', choice_table: 'Таблица с выбором', matrix_input: 'Матрица' }
-const checkTypeLabels = { exact: 'Сравнение с эталоном', checker: 'Функция проверки', docker: 'Запуск тестов', ai: 'Оценка нейросетью', manual: 'Ручная оценка' }
+const checkTypeLabels = { exact: 'Сравнение с эталоном', checker: 'Функция проверки', docker: 'Запуск тестов', tests_then_ai: 'Тесты, затем ИИ по критериям', ai: 'Оценка нейросетью', manual: 'Ручная оценка' }
 
 const draft = reactive({
   title: '',
