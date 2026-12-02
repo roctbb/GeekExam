@@ -204,7 +204,8 @@ class CombinedGradingTests(unittest.TestCase):
         self.assertEqual(response.status_code,201,response.text)
 
     def test_actual_executor_resumes_saved_evidence_without_running_tests(self):
-        executor=Path(__file__).resolve().parents[3]/'GeekExecutor'
+        backend=Path(__file__).resolve().parents[1]
+        executor=backend.parent.parent/'GeekExecutor'
         if not (executor/'execution_worker.py').is_file(): self.skipTest('Sibling GeekExecutor is unavailable')
         run_id=self.run_check();self.save_report(run_id)
         snapshot=self.signed('GET',f'/api/executor/executions/{run_id}/input').json
