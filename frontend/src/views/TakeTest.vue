@@ -585,6 +585,5 @@ onUnmounted(() => {
 <style scoped>
 .ge-question-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 1.5rem; align-items: start; }
 .ge-question-split > * { min-width: 0; }
-@media (min-width: 1000px) { .ge-question-split .ge-question-condition { max-height: 70vh; overflow-y: auto; padding-right: .75rem; } }
 @media (max-width: 999px) { .ge-question-split { grid-template-columns: minmax(0, 1fr); } }
 </style>
