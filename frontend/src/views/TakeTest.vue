@@ -122,6 +122,7 @@ import { useAttemptStore } from '../stores/attempt'
 import { useAuthStore } from '../stores/auth'
 import api from '../api'
 import { isQuestionAnswered, scoreStatus, sameAnswerValue } from '../utils/answers'
+import {codeDraftForCheck} from '../utils/submissionDraft'
 import { createAnswerSaver } from '../utils/answerSaver'
 import { createTabAnswerDrafts } from '../utils/drafts'
 import { createLiveRefresh } from '../utils/liveRefresh'
@@ -288,9 +289,8 @@ async function onIntermediateCheck() {
   actionError.value = ''
   let previous
   try {
-    if (!usesSubmission(question) && question.type === 'code_input' && currentAnswer.value.value == null && question.ui_config?.starter_code) {
-      onAnswerUpdate({ code: question.ui_config.starter_code, lang: question.ui_config.lang || 'python' })
-    }
+    const displayed = codeDraftForCheck(question,currentAnswer.value.value)
+    if (displayed && !sameAnswerValue(displayed,currentAnswer.value.value)) onAnswerUpdate(displayed)
     await saver.flush()
     if (answerReadonly.value) return
     previous = { ...store.answers[questionId] }

@@ -1,5 +1,5 @@
 <template>
-  <nav ref="navbar" class="navbar ge-navbar sticky-top mb-4">
+  <nav ref="navbar" class="navbar ge-navbar mb-4" :class="{'sticky-top': !$route.path.startsWith('/attempt/')}">
     <div class="container">
       <RouterLink class="navbar-brand" to="/">Geek<span>Exam</span></RouterLink>
       <UserMenu v-if="auth.user" :user="auth.user" :logging-out="loggingOut" @logout="logout" />

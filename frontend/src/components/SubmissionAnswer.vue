@@ -47,17 +47,15 @@ import api from '../api'
 import AttemptDownload from './AttemptDownload.vue'
 import CodeEditor from './CodeEditor.vue'
 import CheckResult from './CheckResult.vue'
+import {allowedSubmissionModes,submissionMode} from '../utils/submissionDraft'
 const props=defineProps({question:Object,modelValue:Object,answerId:Number,readonly:Boolean,checkResult:Object,preview:Boolean})
 const emit=defineEmits(['update:modelValue','uploading'])
 const value=computed(()=>props.modelValue || {})
 const config=computed(()=>props.question.submission_config || props.question.check_config || {})
 const labels={files:'Загрузить файлы',code:'Вставить код',text:'Ответ текстом',project:'Несколько файлов кода',repository:'GitHub-репозиторий'}
-const allowedModes = computed(() => [...new Set(config.value.submission_modes || [props.question.type === 'code_input' ? 'code' : 'text'])])
+const allowedModes = computed(() => allowedSubmissionModes(props.question))
 const canChooseMode = computed(() => allowedModes.value.length > 1)
-const mode = computed(() => {
-  if (!props.readonly && allowedModes.value.length === 1) return allowedModes.value[0]
-  return value.value.mode || (typeof value.value.code === 'string' ? 'code' : allowedModes.value[0])
-})
+const mode = computed(() => submissionMode(props.question,value.value,props.readonly))
 const language=computed(()=>value.value.lang || config.value.lang || props.question.ui_config?.lang || (props.question.type==='code_input'?'python':'text'))
 const languages=computed(()=>config.value.allowed_languages || [language.value])
 const editorFiles=computed(()=>(value.value.files || []).filter(file=>typeof file.content==='string'))

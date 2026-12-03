@@ -279,7 +279,7 @@ small, .small, .form-text { font-size: var(--ge-font-meta); }
 .ge-page-header h4, .ge-join-card h4 { font-size: var(--ge-font-title); line-height: 1.3; font-weight: 500; margin: 0; }
 .ge-page-header { gap: .75rem; }
 .ge-page-header > .d-flex { flex-wrap: wrap; }
-.ge-attempt-toolbar { position: sticky; top: var(--ge-navbar-height, 60px); z-index: 1010; background: var(--ge-bg); padding-top: .5rem; }
+.ge-attempt-toolbar { background: var(--ge-bg); padding-top: .5rem; }
 .ge-attempt-toolbar .ge-page-header { margin-bottom: .5rem; }
 .ge-attempt-toolbar .ge-progress { margin-bottom: .75rem; }
 fieldset { min-width: 0; }
