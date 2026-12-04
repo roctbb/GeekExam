@@ -143,7 +143,7 @@ def validate_files(files, cfg, allow_empty=False):
         raise ValueError('Solution exceeds task limit')
 
 
-def submit(answer_id, checked_value, check_config, question_body, check_type, max_points, *, commit=True):
+def submit(answer_id, checked_value, check_config, question_body, check_type, max_points, *, commit=True, reuse_completed=False):
     answer, attempt = lock_answer(answer_id)
     if not answer or not attempt or answer_fingerprint(answer.value) != answer_fingerprint(checked_value):
         if commit: db.session.rollback()
@@ -152,17 +152,31 @@ def submit(answer_id, checked_value, check_config, question_body, check_type, ma
     transport.key()
     run_id, submission_id = str(uuid.uuid4()), str(uuid.uuid4())
     snapshot = make_snapshot(run_id, submission_id, answer, answer.question, attempt)
+    snapshot['grading']['select_best'] = bool(answer.question.allow_intermediate_check and
+                                             (not attempt.finished_at or reuse_completed))
+    from precheck_results import local_identity
+    snapshot['grading']['policy'] = local_identity(answer.question)
+    if attempt.finished_at and reuse_completed:
+        from precheck_results import restore_native_history
+        restore_native_history(answer, snapshot)
     old = db.session.get(ExecutionRun, answer.latest_execution_id) if answer.latest_execution_id else None
     if (old and not old.finished_at and old.fingerprint == answer_fingerprint(checked_value)
             and old.snapshot['task'] == snapshot['task']
             and (mode_repository(snapshot, old.snapshot) or (old.snapshot['files'] == snapshot['files'] and old.snapshot['answer'] == snapshot['answer']))):
         if commit: db.session.rollback()
         return True, None
+    if attempt.finished_at and reuse_completed:
+        from precheck_results import reuse_on_finish, snapshot_identity
+        if reuse_on_finish(answer, snapshot_identity(snapshot), snapshot):
+            if commit: db.session.commit()
+            return True, None
     run = ExecutionRun(id=run_id, submission_id=submission_id, answer_id=answer.id,
                        fingerprint=answer_fingerprint(checked_value), snapshot=snapshot,
                        state='queued', progress=dict(phase='queued', completed=0, total=0))
     db.session.add(run)
     answer.latest_execution_id = run_id
+    if attempt.finished_at and not snapshot['grading']['select_best']:
+        answer.credited_check = None
     answer.check_state = 'checking'
     if attempt.finished_at: attempt.is_checked = False
     if commit:
@@ -199,11 +213,13 @@ def mode_repository(first, second):
 
 
 def execution_links(attempt_id, user_id, answers=None):
+    from precheck_results import execution_id
     links = []
     for answer in (Answer.query.filter_by(attempt_id=attempt_id) if answers is None else answers):
-        if getattr(answer, 'latest_execution_id', None):
-            links.append(dict(answer_id=answer.id, question_id=answer.question_id, execution_id=answer.latest_execution_id,
-                              subscription=transport.subscription(answer.latest_execution_id, user_id)))
+        run_id = execution_id(answer)
+        if run_id:
+            links.append(dict(answer_id=answer.id, question_id=answer.question_id, execution_id=run_id,
+                              subscription=transport.subscription(run_id, user_id)))
     return links
 
 
@@ -344,10 +360,24 @@ def accept_result(run_id, value, digest):
         error = value['state'] == 'execution error' or (run.snapshot['task']['check_type'] == 'tests' and any(test.get('verdict') == 'compilation_error'
                                                         for test in value.get('report', {}).get('tests', [])))
         comment = public_comment(value, run.snapshot)
+        from precheck_results import remember, credit_best, snapshot_identity
+        identity = snapshot_identity(run.snapshot)
+        from precheck_results import best_enabled
+        select_best = run.snapshot['grading'].get('select_best', best_enabled(answer))
+        if select_best:
+            from precheck_results import restore_native_history
+            restore_native_history(answer, run.snapshot)
+        if select_best and value['state'] != 'execution error':
+            remember(answer, identity, 0 if error else points, comment,
+                     state='error' if error else 'checked', execution_id=run.id, snapshot=run.snapshot)
         if attempt.finished_at:
             if value['state'] != 'execution error': answer.points = 0 if error else points
             answer.check_state = 'error' if error else 'checked'
             answer.check_comment = comment
+            if select_best:
+                credit_best(answer, identity)
+            elif value['state'] != 'execution error':
+                answer.credited_check = None
             attempt.is_checked = False
             attempt.total_points = None
         else:
@@ -356,7 +386,7 @@ def accept_result(run_id, value, digest):
             answer.check_comment = None
         payload = dict(answer_id=answer.id, question_id=answer.question_id, points=answer.points if attempt.finished_at else 0 if error else points,
                        check_state=answer.check_state if attempt.finished_at else 'error' if error else 'intermediate',
-                       check_comment=comment, checked_value=deepcopy(answer.value))
+                       check_comment=answer.check_comment if attempt.finished_at else comment, checked_value=deepcopy(answer.value))
         run.applied = True
     db.session.commit()
     if payload:

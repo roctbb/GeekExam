@@ -164,6 +164,7 @@ def grade_answer(answer_id):
     GradeAction.record(answer, current_user_id(), 'grade', points)
     attempt.is_checked = False
     answer.points = points
+    answer.credited_check = None
     answer.check_comment = _strip_nul_chars(comment)
     answer.check_state = 'checked'
     db.session.commit()

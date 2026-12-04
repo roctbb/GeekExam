@@ -44,6 +44,7 @@
         <MarkdownBody v-if="q.body" class="mb-3 border-start border-2 ps-2" :source="q.body" compact />
 
         <!-- Answer display -->
+        <p v-if="answer(q.id)?.best_attempt_credited" class="small text-muted">Зачтена лучшая проверенная попытка. Ниже — её ответ и результат.</p>
         <div class="mb-3">
           <strong class="small">Ответ:</strong>
           <ExecutionResult v-if="executionId(q.id)" :answer-id="answer(q.id)?.id" :execution-id="executionId(q.id)" :check-state="answer(q.id)?.check_state" @updated="live.refresh()" />

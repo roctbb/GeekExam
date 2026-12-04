@@ -41,6 +41,7 @@
         <span v-else class="badge bg-secondary">—/{{ q.max_points }}</span>
       </div>
       <div class="card-body">
+        <p v-if="answer(q.id)?.best_attempt_credited" class="small text-muted">Зачтена лучшая проверенная попытка. Ниже — её ответ и результат.</p>
         <MarkdownBody v-if="q.body" class="mb-2" :source="q.body" compact />
         <div class="mb-2">
           <strong class="small">Ваш ответ:</strong>

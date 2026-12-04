@@ -103,7 +103,7 @@ def _finalize_attempt_if_done(attempt_id, force_recalculate=False):
         _finalize_attempt_if_done_inner(attempt_id, force_recalculate)
 
 
-def _complete_check(answer_id, checked_value, points, comment, error=False, request_id=None):
+def _complete_check(answer_id, checked_value, points, comment, error=False, request_id=None, identity=None):
     """Apply a result to its saved answer version and current attempt state."""
     from models import db
     from attempt_lifecycle import lock_answer
@@ -119,10 +119,18 @@ def _complete_check(answer_id, checked_value, points, comment, error=False, requ
     answer.check_request_id = None
     finished = attempt.finished_at is not None
     comment = _strip_nul_chars(comment)
+    from precheck_results import remember, credit_best, local_identity, best_enabled
+    identity = identity or local_identity(answer.question)
+    if not error:
+        remember(answer, identity, points, comment)
     if finished:
         answer.points = 0 if error else points
         answer.check_state = 'error' if error else 'checked'
         answer.check_comment = comment
+        if best_enabled(answer):
+            credit_best(answer, identity)
+        elif not error:
+            answer.credited_check = None
     else:
         answer.points = None
         answer.check_state = 'pending'
@@ -131,9 +139,9 @@ def _complete_check(answer_id, checked_value, points, comment, error=False, requ
     payload = {
         'answer_id': answer.id,
         'question_id': answer.question_id,
-        'points': 0 if error and finished else None if error else points,
+        'points': answer.points if finished else None if error else points,
         'check_state': answer.check_state if finished else 'error' if error else 'intermediate',
-        'check_comment': comment,
+        'check_comment': answer.check_comment if finished else comment,
         'checked_value': checked_value,
     }
     db.session.commit()
@@ -167,13 +175,21 @@ def check_single_answer(answer_id, intermediate=False, request_id=None):
         checked_value = deepcopy(answer.value)
         check_config = deepcopy(question.check_config or {})
         body, max_points = question.body, question.max_points
+        from precheck_results import local_identity, reuse_on_finish
+        identity = local_identity(question)
+        if attempt.finished_at and not is_async_check(check_type) and reuse_on_finish(answer, identity):
+            db.session.commit()
+            _finalize_attempt_if_done_inner(attempt.id)
+            return
         # Native async snapshots own their state and preserve an earlier grade.
         # A redelivered legacy queue message must not erase that grade.
         if is_async_check(check_type) and checked_value is not None:
             try:
                 validate_answer(checked_value, question)
                 db.session.rollback()
-                get_checker(check_type).submit(answer_id, checked_value, check_config, body, check_type, max_points)
+                from executor_service import submit
+                submit(answer_id, checked_value, check_config, body, check_type, max_points,
+                       reuse_completed=bool(attempt.finished_at))
                 return
             except Exception as error:
                 db.session.rollback()
@@ -205,9 +221,9 @@ def check_single_answer(answer_id, intermediate=False, request_id=None):
                     raise ValueError('Проверяющая программа вернула недопустимый комментарий')
         except Exception as e:
             db.session.rollback()
-            _complete_check(answer_id, checked_value, None, str(e), error=True, request_id=request_id)
+            _complete_check(answer_id, checked_value, None, str(e), error=True, request_id=request_id, identity=identity)
             return
-        _complete_check(answer_id, checked_value, points, comment, request_id=request_id)
+        _complete_check(answer_id, checked_value, points, comment, request_id=request_id, identity=identity)
 
 
 @celery.task

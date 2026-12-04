@@ -92,6 +92,7 @@
           <ResetTemplateButton v-if="currentQuestion.type === 'code_input' && (!usesSubmission(currentQuestion) || currentAnswer.value?.mode === 'code')" :question="currentQuestion" :model-value="currentAnswer.value"
             :readonly="uploading || answerReadonly || !!currentAnswerSizeError" @update:modelValue="onAnswerUpdate" />
         </div>
+        <p v-if="currentQuestion.allow_intermediate_check" class="small text-muted mt-2 mb-2">В зачёт идёт лучшая проверенная попытка. Если ответ не менялся, при сдаче теста повторная проверка не нужна.</p>
         <ExecutionResult v-if="executionId(currentQuestion.id) || ['docker','tests_then_ai'].includes(currentQuestion.check_type)" :answer-id="currentAnswer.id" :execution-id="executionId(currentQuestion.id)" :check-state="currentAnswer.check_state"
           :public-tests-url="['docker','tests_then_ai'].includes(currentQuestion.check_type) ? `/api/attempts/${store.attempt.id}/questions/${currentQuestion.id}/public-tests` : undefined" @updated="live?.refresh()" />
         <div class="d-flex justify-content-between mt-3">

@@ -51,14 +51,21 @@ def mark_locked_attempt_finished(attempt, now=None):
         if answer.check_state not in ('pending', 'checking'):
             continue
         q = answer.question
+        from precheck_results import credit_empty
+        if credit_empty(answer):
+            continue
         if q.check_type in ('docker', 'ai', 'tests_then_ai') and answer.value is not None:
             try:
                 with db.session.begin_nested():
-                    submit(answer.id, answer.value, q.check_config, q.body, q.check_type, q.max_points, commit=False)
+                    submit(answer.id, answer.value, q.check_config, q.body, q.check_type, q.max_points,
+                           commit=False, reuse_completed=True)
             except (ValueError, KeyError, TypeError):
                 # The worker records a diagnostic for malformed legacy submissions.
                 continue
         elif q.check_type != 'manual' and not answer.check_request_id:
+            from precheck_results import local_identity, reuse_on_finish
+            if reuse_on_finish(answer, local_identity(q)):
+                continue
             answer.check_request_id = str(uuid4())
     return True
 

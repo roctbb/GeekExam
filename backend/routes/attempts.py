@@ -14,6 +14,7 @@ from models import db, Test, Attempt, Answer, Variant, GradeAction, User
 from checkers.check_types.exact import normalize_text
 from attempt_lifecycle import release_restrictions, finish_locked_attempt, restriction_ids
 from presence_models import PresenceConfig
+from precheck_results import credited_value
 import guard_admission as guard
 
 attempts_bp = Blueprint('attempts', __name__)
@@ -87,7 +88,8 @@ def _topic_summary(attempt):
         if not answer or answer.check_state != 'checked' or answer.points is None:
             continue
 
-        value = answer.value if isinstance(answer.value, dict) else {}
+        value = credited_value(answer)
+        value = value if isinstance(value, dict) else {}
         check_config = question.check_config or {}
 
         items = []
@@ -221,7 +223,8 @@ def _attempt_detail(attempt, include_check_config=False):
                 'id': a.id,
                 'question_id': a.question_id,
                 **({'grade_history': audit[a.id]} if a.id in audit else {}),
-                'value': a.value,
+                'value': credited_value(a) if attempt.finished_at else a.value,
+                'best_attempt_credited': bool(a.credited_check) if attempt.finished_at else False,
                 'value_revision': a.value_revision,
                 'points': a.points,
                 'check_state': ('error' if not attempt.finished_at and a.check_state == 'pending'

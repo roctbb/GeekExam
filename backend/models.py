@@ -105,6 +105,9 @@ class Answer(db.Model):
     versioned_writes = db.Column(db.Boolean, nullable=False, server_default=db.false())
     check_request_id = db.Column(db.String(36), nullable=True)
     latest_execution_id = db.Column(db.String(36), nullable=True)
+    precheck_last = db.deferred(db.Column(db.JSON, nullable=True))
+    precheck_best = db.deferred(db.Column(db.JSON, nullable=True))
+    credited_check = db.deferred(db.Column(db.JSON, nullable=True))
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     question = db.relationship('Question', backref='answers')

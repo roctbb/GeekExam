@@ -120,8 +120,10 @@ def owned_answer(answer_id):
 @api_login_required
 def latest_execution(answer_id):
     answer = owned_answer(answer_id)
-    if not answer.latest_execution_id: return jsonify(execution=None)
-    return jsonify(service.run_view(db.get_or_404(ExecutionRun, answer.latest_execution_id), current_user_id(), current_role() in ('teacher', 'admin')))
+    from precheck_results import execution_id
+    run_id = execution_id(answer)
+    if not run_id: return jsonify(execution=None)
+    return jsonify(service.run_view(db.get_or_404(ExecutionRun, run_id), current_user_id(), current_role() in ('teacher', 'admin')))
 
 
 @executor_bp.get('/api/answers/<int:answer_id>/executions')

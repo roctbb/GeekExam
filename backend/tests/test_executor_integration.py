@@ -182,7 +182,7 @@ class ExecutorIntegrationTests(unittest.TestCase):
             self.assertIsNone(db.session.get(Answer, 1).points)
             self.assertEqual(db.session.get(Answer, 1).check_state, 'pending')
             db.session.get(Attempt, 1).finished_at = datetime.utcnow(); db.session.commit()
-        self.assertNotEqual(self.run_check(), second)
+        self.assertEqual(self.run_check(), second)  # Completed unchanged precheck is reused.
 
     def test_snapshot_is_frozen_and_private_details_are_role_scoped(self):
         run_id = self.run_check()
