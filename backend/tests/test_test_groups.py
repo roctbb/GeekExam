@@ -97,6 +97,62 @@ class TestGroupApiTests(unittest.TestCase):
         self.assertEqual(len(statements), 1)
         self.assertNotIn('source_json', statements[0])
 
+    def test_overview_keeps_question_bodies_without_loading_private_fixtures(self):
+        from sqlalchemy import event
+        test_id = self.create_test()
+        large = 'private-fixture-' + 'x' * 1024 * 1024
+        with self.app.app_context():
+            test = db.session.get(Test, test_id)
+            test.source_json = json.dumps({'blob': large})
+            variant = test.current_variants[0]
+            question = variant.questions[0]
+            question.body = '**Условие задачи**'
+            question.check_config = {'answer': large}
+            question.ui_config = {'unused': large}
+            question_id = question.id
+            archived = Variant(test_id=test_id, title='Old', archived=True, order=1)
+            db.session.add(archived)
+            db.session.flush()
+            db.session.add_all([
+                Attempt(test_id=test_id, variant_id=variant.id, user_id=2, max_points=5),
+                Attempt(test_id=test_id, variant_id=archived.id, user_id=2, max_points=5),
+            ])
+            db.session.commit()
+            engine = db.engine
+        statements = []
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+        event.listen(engine, 'before_cursor_execute', capture)
+        try:
+            response = self.client.get(f'/api/tests/{test_id}?view=overview')
+        finally:
+            event.remove(engine, 'before_cursor_execute', capture)
+        self.assertEqual(response.status_code, 200)
+        self.assertLess(len(response.data), 10000)
+        overview = response.json
+        self.assertEqual((overview['variant_count'], overview['attempt_count']), (1, 2))
+        self.assertNotIn('source_json', overview)
+        self.assertEqual(len(overview['variants']), 1)
+        question = overview['variants'][0]['questions'][0]
+        self.assertEqual(question['id'], question_id)
+        self.assertEqual(question['body'], '**Условие задачи**')
+        self.assertNotIn('check_config', question)
+        self.assertNotIn('ui_config', question)
+        self.assertLessEqual(len(statements), 5)
+        self.assertTrue(all(not any(column in sql for column in (
+            'source_json', 'check_config', 'ui_config',
+        )) for sql in statements))
+        full = self.client.get(f'/api/tests/{test_id}').json
+        self.assertEqual(full['source_json']['blob'], large)
+        self.assertEqual(full['variants'][0]['questions'][0]['check_config']['answer'], large)
+
+    def test_overview_requires_a_teacher_and_handles_missing_tests(self):
+        test_id = self.create_test()
+        path = f'/api/tests/{test_id}?view=overview'
+        self.assertEqual(self.app.test_client().get(path).status_code, 401)
+        self.assertEqual(self.login(2, 'student').get(path).status_code, 403)
+        self.assertEqual(self.client.get('/api/tests/999999?view=overview').status_code, 404)
+
     def test_invalid_names_and_duplicate_names_do_not_change_groups(self):
         group_id = self.group()
         for name in ('', '   ', None, 7, [], 'x' * 121):

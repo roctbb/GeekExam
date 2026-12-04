@@ -5,7 +5,7 @@ from uuid import uuid4
 from execution_models import ExecutionTaskFile
 from flask import Blueprint, jsonify, request
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import defer, joinedload
+from sqlalchemy.orm import defer, joinedload, selectinload
 from models import db, Test, TestGroup, Variant, Question, Attempt
 from auth import teacher_required, current_user_id
 from validation import validate_test_payload
@@ -323,6 +323,33 @@ def create_test():
 @tests_bp.route('/api/tests/<int:test_id>', methods=['GET'])
 @teacher_required
 def get_test(test_id):
+    if request.args.get('view') == 'overview':
+        test = Test.query.options(
+            defer(Test.source_json),
+            selectinload(Test.variants).selectinload(Variant.questions).load_only(
+                Question.id, Question.variant_id, Question.order, Question.type,
+                Question.title, Question.body, Question.max_points, Question.check_type,
+            ),
+        ).get_or_404(test_id)
+        variants = test.current_variants
+        attempt_count = db.session.scalar(
+            db.select(db.func.count(Attempt.id)).where(Attempt.test_id == test_id)
+        )
+        result = _test_to_dict(test, counts=(len(variants), attempt_count))
+        result['variants'] = [
+            {
+                'id': variant.id,
+                'title': variant.title,
+                'questions': [
+                    {key: getattr(question, key) for key in (
+                        'id', 'order', 'type', 'title', 'body', 'max_points', 'check_type',
+                    )}
+                    for question in variant.questions
+                ],
+            }
+            for variant in variants
+        ]
+        return jsonify(result)
     test = Test.query.get_or_404(test_id)
     return jsonify(_test_to_dict(test, include_variants=True))
 

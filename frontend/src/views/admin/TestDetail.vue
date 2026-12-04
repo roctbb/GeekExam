@@ -71,7 +71,7 @@ const pending = ref(''), error = ref(''), success = ref('')
 async function loadTest() {
   error.value = ''
   try {
-    const { data } = await api.getTest(route.params.id)
+    const { data } = await api.getTestOverview(route.params.id)
     test.value = data
     newCode.value = data.code || ''
   } catch { error.value = 'Не удалось загрузить тест. Проверьте соединение и повторите.' }
