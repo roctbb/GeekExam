@@ -76,25 +76,36 @@
         <span class="badge bg-secondary">{{ currentQuestion.max_points }} б.</span>
       </div>
       <div class="card-body">
-        <div :class="{ 'ge-question-split': currentQuestion.type === 'code_input' && currentQuestion.ui_config?.layout === 'split' }">
-        <MarkdownBody class="mb-3 ge-question-condition" :source="currentQuestion.body" :copy-code="currentQuestion.type === 'code_input'" />
+        <QuestionLayout :split="currentQuestion.type === 'code_input' && currentQuestion.ui_config?.layout === 'split'">
+        <template #condition><MarkdownBody class="mb-3" :source="currentQuestion.body" :copy-code="currentQuestion.type === 'code_input'" /></template>
         <div v-if="currentAnswerSizeError" class="alert alert-danger" role="alert">
           {{ currentAnswerSizeError }}. Сохранённый ответ слишком большой для открытия. Обратитесь к преподавателю.
         </div>
         <component v-else :is="usesSubmission(currentQuestion) ? SubmissionAnswer : questionComponent(currentQuestion.type)" :key="currentQuestion.id"
           :question="currentQuestion" :answer-id="currentAnswer.id" :modelValue="currentAnswer.value"
-          :readonly="answerReadonly" :checkResult="currentAnswer"
+          :readonly="answerReadonly" :checkResult="hasExecutionCheck(currentQuestion) ? null : currentAnswer"
           @update:modelValue="onAnswerUpdate" @uploading="uploading = $event" />
-        </div>
-        <div class="d-flex flex-wrap align-items-start gap-2">
+        </QuestionLayout>
+        <div v-if="!hasExecutionCheck(currentQuestion)" class="d-flex flex-wrap align-items-center gap-2 mt-2">
           <IntermediateCheckButton :question="currentQuestion" :result="currentAnswer" :readonly="uploading || answerReadonly || !!currentAnswerSizeError"
             :busy="checkingIds.has(currentQuestion.id)" @check="onIntermediateCheck" />
           <ResetTemplateButton v-if="currentQuestion.type === 'code_input' && (!usesSubmission(currentQuestion) || currentAnswer.value?.mode === 'code')" :question="currentQuestion" :model-value="currentAnswer.value"
             :readonly="uploading || answerReadonly || !!currentAnswerSizeError" @update:modelValue="onAnswerUpdate" />
         </div>
-        <p v-if="currentQuestion.allow_intermediate_check" class="small text-muted mt-2 mb-2">В зачёт идёт лучшая проверенная попытка. Если ответ не менялся, при сдаче теста повторная проверка не нужна.</p>
-        <ExecutionResult v-if="executionId(currentQuestion.id) || ['docker','tests_then_ai'].includes(currentQuestion.check_type)" :answer-id="currentAnswer.id" :execution-id="executionId(currentQuestion.id)" :check-state="currentAnswer.check_state"
-          :public-tests-url="['docker','tests_then_ai'].includes(currentQuestion.check_type) ? `/api/attempts/${store.attempt.id}/questions/${currentQuestion.id}/public-tests` : undefined" @updated="live?.refresh()" />
+        <p v-if="currentQuestion.allow_intermediate_check && !hasExecutionCheck(currentQuestion)" class="small text-muted mt-2 mb-2">Зачтётся лучший результат. Неизменённый ответ при сдаче теста не перепроверяется.</p>
+        <ExecutionResult v-if="hasExecutionCheck(currentQuestion)" :answer-id="currentAnswer.id" :execution-id="executionId(currentQuestion.id)" :check-state="currentAnswer.check_state"
+          :result="currentAnswer" :max-points="currentQuestion.max_points" :request-pending="checkingIds.has(currentQuestion.id)"
+          :public-tests-url="['docker','tests_then_ai'].includes(currentQuestion.check_type) ? `/api/attempts/${store.attempt.id}/questions/${currentQuestion.id}/public-tests` : undefined" @updated="live?.refresh()">
+          <template #actions>
+            <IntermediateCheckButton :question="currentQuestion" :result="currentAnswer" :readonly="uploading || answerReadonly || !!currentAnswerSizeError"
+              :busy="checkingIds.has(currentQuestion.id)" @check="onIntermediateCheck" />
+          </template>
+          <template #secondary-actions>
+            <ResetTemplateButton v-if="currentQuestion.type === 'code_input' && currentAnswer.value?.mode === 'code'" :question="currentQuestion" :model-value="currentAnswer.value"
+              :readonly="uploading || answerReadonly || !!currentAnswerSizeError" @update:modelValue="onAnswerUpdate" />
+          </template>
+          <template v-if="currentQuestion.allow_intermediate_check" #hint>Зачтётся лучший результат. Неизменённый ответ при сдаче теста не перепроверяется.</template>
+        </ExecutionResult>
         <div class="d-flex justify-content-between mt-3">
           <button class="btn btn-outline-secondary btn-sm" :disabled="uploading || activeTab === 0" @click="activeTab--"><AppIcon name="arrow-left" />Назад</button>
           <button class="btn btn-outline-secondary btn-sm" :disabled="uploading || activeTab === store.attempt.questions.length - 1" @click="activeTab++">Далее<AppIcon name="arrow-right" class="ge-icon-trailing" /></button>
@@ -134,6 +145,7 @@ import { createAutoDeviceBinding, proveInClassroom } from '../utils/autoDeviceBi
 import IntermediateCheckButton from '../components/IntermediateCheckButton.vue'
 import SubmissionAnswer from '../components/SubmissionAnswer.vue'
 import ExecutionResult from '../components/ExecutionResult.vue'
+import QuestionLayout from '../components/QuestionLayout.vue'
 import ResetTemplateButton from '../components/ResetTemplateButton.vue'
 import MarkdownBody from '../components/MarkdownBody.vue'
 import TextInputQuestion from '../components/questions/TextInputQuestion.vue'
@@ -248,6 +260,7 @@ const progressPct = computed(() => store.attempt?.questions.length
   ? Math.round(answeredCount.value / store.attempt.questions.length * 100) : 0)
 
 function usesSubmission(q) { return !!q.submission_config }
+function hasExecutionCheck(q) { return ['docker','ai','tests_then_ai'].includes(q.check_type) }
 function executionId(qid) { return store.attempt?.executions?.find(e => e.question_id === qid)?.execution_id }
 function questionComponent(type) { return questionComponents[type] || TextInputQuestion }
 
@@ -582,9 +595,3 @@ onUnmounted(() => {
   live?.stop()
 })
 </script>
-
-<style scoped>
-.ge-question-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 1.5rem; align-items: start; }
-.ge-question-split > * { min-width: 0; }
-@media (max-width: 999px) { .ge-question-split { grid-template-columns: minmax(0, 1fr); } }
-</style>

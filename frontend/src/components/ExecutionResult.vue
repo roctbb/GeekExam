@@ -1,10 +1,16 @@
 <template>
-  <section v-if="run || error || publicTestsUrl" class="execution-result mt-3 border-top pt-2">
-    <div v-if="error" class="alert alert-warning" role="status">{{ error }} <button type="button" class="btn btn-sm btn-outline-secondary" @click="load">Обновить</button></div>
-    <template v-if="run || publicTestsUrl">
-      <div class="execution-toolbar">
-        <ExecutionProgress v-if="run" :progress="progress || run.progress || {phase:run.state}" />
-        <button type="button" class="btn btn-sm btn-outline-secondary" @click="openReport(run?.execution_id || 'public-tests',publicMode?'public':'report')">{{ publicMode ? 'Публичные тесты' : 'Отчёт' }}</button>
+  <section v-if="$slots.actions || run || error || publicTestsUrl || presentation.progress || presentation.showResult" class="execution-result">
+      <div v-if="$slots.actions || run || publicTestsUrl" class="execution-actions">
+        <slot name="actions" />
+        <button v-if="run || publicTestsUrl" type="button" class="btn btn-sm btn-outline-secondary" @click="openReport(run?.execution_id || 'public-tests',publicMode?'public':'report')">{{ publicMode ? 'Публичные тесты' : 'Отчёт' }}</button>
+        <slot name="secondary-actions" />
+      </div>
+      <p v-if="$slots.hint" class="execution-hint"><slot name="hint" /></p>
+      <div v-if="error" class="alert alert-warning mt-2" role="status">{{ error }} <button type="button" class="btn btn-sm btn-outline-secondary" @click="load">Обновить</button></div>
+      <div v-if="presentation.progress || (presentation.showResult && result) || pipeline.length" class="execution-feedback">
+      <div v-if="presentation.progress || (presentation.showResult && result)" class="execution-status">
+        <ExecutionProgress v-if="presentation.progress" :progress="presentation.progress" />
+        <CheckResult v-else :result="result" :max-points="maxPoints" :compact="!!run" />
       </div>
       <nav v-if="pipeline.length" class="execution-pipeline" aria-label="История проверок">
         <span class="pipeline-label">Запуски</span>
@@ -12,15 +18,14 @@
           <button type="button" :class="`pipeline-${outcome(item)}`" :aria-current="item.execution_id===(selectedId || run?.execution_id)?'true':undefined"
             :aria-label="`Проверка №${item.number || index+1}: ${outcomeLabel(item)}`" :title="`${outcomeLabel(item)}${item.created_at?' · '+new Date(item.created_at).toLocaleString('ru-RU'):''}`"
             @click="openReport(item.execution_id,'report')">
-            <span v-if="['queued','running'].includes(outcome(item))" class="spinner-border spinner-border-sm" aria-hidden="true" />
-            <AppIcon v-else :name="outcome(item)==='passed'?'circle-check':outcome(item)==='partial'?'circle-half-stroke':['error','failed'].includes(outcome(item))?'circle-xmark':'clock'" />
+            <AppIcon :name="outcome(item)==='passed'?'circle-check':outcome(item)==='partial'?'circle-half-stroke':['error','failed'].includes(outcome(item))?'circle-xmark':outcome(item)==='running'?'play':'clock'" />
             <span>{{ item.number || index+1 }}</span>
           </button>
         </li></ol>
         <button v-if="hasMore" type="button" class="btn btn-sm btn-outline-secondary" :disabled="historyLoading" @click="fetchHistory(false)">Ещё</button>
       </nav>
+      </div>
       <p v-if="historyError" class="small text-danger mb-0">{{ historyError }} <button type="button" class="btn btn-link btn-sm" @click="fetchHistory(true)">Повторить</button></p>
-    </template>
     <ExecutionReportDialog v-if="selectedId" :key="selectedId" :run="viewedRun" :progress="viewedProgress" :loading="reportLoading" :error="reportError"
       :number="history.find(item=>item.execution_id===selectedId)?.number" :public-tests="publicFixtures" :initial-tab="reportTab" :show-source="showSource" @close="closeReport" />
   </section>
@@ -30,14 +35,18 @@ import {computed,onBeforeUnmount,ref,watch} from 'vue'
 import api from '../api'
 import ExecutionReportDialog from './ExecutionReportDialog.vue'
 import ExecutionProgress from './ExecutionProgress.vue'
+import CheckResult from './CheckResult.vue'
+import {executionPresentation} from '../utils/executionPresentation'
 import {subscribe} from '../utils/executionSocket'
 import {createExecutionMonitor} from '../utils/executionMonitor'
-const props=defineProps({answerId:Number,executionId:String,showSource:{type:Boolean,default:true},checkState:String,publicTestsUrl:String})
+const props=defineProps({answerId:Number,executionId:String,showSource:{type:Boolean,default:true},checkState:String,publicTestsUrl:String,result:Object,maxPoints:Number,requestPending:Boolean})
 const emit=defineEmits(['updated'])
 const run=ref(null),progress=ref(null),error=ref(''),history=ref([]),selectedId=ref(null)
 const historyLoading=ref(false),historyError=ref(''),hasMore=ref(false)
 const detail=ref(null),detailProgress=ref(null),reportLoading=ref(false),reportError=ref('')
 const publicFixtures=ref([]),reportTab=ref('public')
+const presentation=computed(()=>executionPresentation({run:run.value,progress:progress.value,result:props.result,
+  checkState:props.checkState,requestPending:props.requestPending,dialogOpen:!!selectedId.value}))
 const publicMode=computed(()=>!!props.publicTestsUrl || Array.isArray(run.value?.public_tests) || !!run.value?.report?.tests?.length)
 const viewedRun=computed(()=>selectedId.value===run.value?.execution_id?run.value:detail.value)
 const viewedProgress=computed(()=>selectedId.value===run.value?.execution_id?progress.value:detailProgress.value)
@@ -109,5 +118,29 @@ watch(()=>[props.answerId,props.executionId],()=>{
 onBeforeUnmount(()=>{disposed=true;generation++;historyGeneration++;stop();closeReport()})
 </script>
 <style scoped>
-.execution-result{min-width:0}.execution-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:16px;flex-wrap:wrap}.execution-toolbar>.execution-progress{flex:1;min-width:180px}.execution-toolbar>button{font-size:12px;white-space:nowrap}.execution-pipeline{border-top:1px solid var(--bs-border-color)}.execution-pipeline{display:flex;align-items:center;gap:12px;padding:8px 0;min-width:0}.pipeline-label{font-size:12px;color:var(--bs-secondary-color);flex:none}.execution-pipeline ol{display:flex;list-style:none;padding:0;margin:0;overflow:auto;align-items:center;min-width:0}.execution-pipeline li{display:flex;align-items:center}.execution-pipeline li+li:before{content:'';width:14px;height:1px;background:var(--bs-border-color);flex:none}.execution-pipeline li button{display:flex;align-items:center;gap:6px;border:1px solid var(--bs-border-color);background:var(--bs-body-bg);color:var(--bs-secondary-color);border-radius:4px;padding:5px 8px;min-height:32px;white-space:nowrap;font-size:12px}.execution-pipeline li button[aria-current=true]{outline:2px solid currentColor;outline-offset:-1px}.execution-pipeline li button:hover,.execution-pipeline li button:focus-visible{background:var(--bs-tertiary-bg)}.execution-pipeline li .pipeline-passed{color:var(--bs-success)}.execution-pipeline li .pipeline-partial{color:var(--bs-warning-text-emphasis)}.execution-pipeline li .pipeline-failed,.execution-pipeline li .pipeline-error{color:var(--bs-danger)}.execution-pipeline li .pipeline-running,.execution-pipeline li .pipeline-queued{color:var(--bs-primary)}.spinner-border-sm{width:12px;height:12px}
+.execution-result { min-width: 0; margin-top: 12px; }
+.execution-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.execution-hint { margin: 8px 0 0; color: var(--ge-secondary-text); font-size: 12px; line-height: 1.6; }
+.execution-feedback { margin-top: 12px; padding: 10px 12px 0; background: var(--ge-surface-subtle); border: 1px solid var(--ge-border); border-radius: 8px; }
+.execution-status { padding: 0 0 10px; }
+.execution-status :deep(.execution-progress) { padding: 0; }
+.execution-status :deep(.ge-check) { font-size: 13px; }
+.execution-pipeline { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.pipeline-label { flex: none; padding-top: 8px; font-size: 12px; color: var(--ge-secondary-text); }
+.execution-pipeline ol { display: flex; align-items: center; min-width: 0; margin: 0; padding: 2px 2px 12px; overflow-x: auto; overflow-y: hidden; list-style: none; scrollbar-width: thin; }
+.execution-pipeline li { display: flex; align-items: center; }
+.execution-pipeline li + li::before { content: ''; width: 8px; height: 1px; background: var(--ge-control-border); flex: none; }
+.execution-pipeline li button { display: flex; align-items: center; gap: 5px; min-height: 30px; padding: 4px 7px; border: 1px solid transparent; border-radius: 5px; background: var(--ge-surface); color: var(--ge-secondary-text); font-size: 12px; white-space: nowrap; }
+.execution-pipeline li button[aria-current=true] { border-color: var(--ge-primary); background: var(--ge-primary-soft); }
+.execution-pipeline li button:hover { border-color: var(--ge-control-border); }
+.execution-pipeline li button:focus-visible { outline: 2px solid var(--ge-primary); outline-offset: -2px; }
+.execution-pipeline li .pipeline-passed { color: var(--bs-success); }
+.execution-pipeline li .pipeline-partial { color: var(--bs-warning-text-emphasis); }
+.execution-pipeline li .pipeline-failed, .execution-pipeline li .pipeline-error { color: var(--bs-danger); }
+.execution-pipeline li .pipeline-running, .execution-pipeline li .pipeline-queued { color: var(--ge-primary); }
+@media (max-width: 480px) {
+  .execution-feedback { padding-inline: 8px; }
+  .execution-pipeline { gap: 8px; }
+  .execution-hint { font-size: 11px; }
+}
 </style>

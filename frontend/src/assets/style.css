@@ -44,8 +44,9 @@
   --ge-code-number: #1556a3;
   --ge-code-string: #076f36;
   --ge-code-type: #8b4913;
-  --ge-code-selection: #dce5fa;
-  --ge-code-active-line: #eef2f8;
+  --ge-code-selection: #b9cffb;
+  --ge-code-active-line: rgba(99, 102, 241, .045);
+  --ge-code-active-gutter: #e2e8f4;
   --ge-inline-code: #4f46e5;
   --ge-secondary-text: #475569;
   --ge-primary-contrast: #fff;
@@ -486,8 +487,9 @@ textarea.ge-code-editor:focus { border-color: var(--ge-primary); box-shadow: 0 0
   --ge-code-number: #9dcaff;
   --ge-code-string: #a5d9b5;
   --ge-code-type: #edc288;
-  --ge-code-selection: #3b4965;
-  --ge-code-active-line: #263142;
+  --ge-code-selection: #465e8c;
+  --ge-code-active-line: rgba(129, 140, 248, .065);
+  --ge-code-active-gutter: #34425b;
   --ge-inline-code: #c4c5ff;
   --ge-shadow: 0 2px 5px rgba(0,0,0,.08);
   --bs-body-color: var(--ge-text);

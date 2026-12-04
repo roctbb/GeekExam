@@ -36,8 +36,8 @@
         <span class="badge bg-secondary">{{ currentQuestion.max_points }} б.</span>
       </div>
       <div class="card-body">
-        <div :class="{ 'ge-question-split': currentQuestion.type === 'code_input' && currentQuestion.ui_config?.layout === 'split' }">
-        <MarkdownBody class="mb-3 ge-question-condition" :source="currentQuestion.body" :copy-code="currentQuestion.type === 'code_input'" />
+        <QuestionLayout :split="currentQuestion.type === 'code_input' && currentQuestion.ui_config?.layout === 'split'">
+        <template #condition><MarkdownBody class="mb-3" :source="currentQuestion.body" :copy-code="currentQuestion.type === 'code_input'" /></template>
         <component
           :is="usesSubmission(currentQuestion) ? SubmissionAnswer : questionComponent(currentQuestion.type)" :key="currentQuestion.id"
           :question="previewQuestion" :preview="true"
@@ -46,7 +46,7 @@
           :checkResult="null"
           @update:modelValue="onAnswerUpdate"
         />
-        </div>
+        </QuestionLayout>
         <div class="d-flex flex-wrap align-items-start gap-2">
           <IntermediateCheckButton :question="currentQuestion" @check="onPreviewCheck" />
           <ResetTemplateButton v-if="currentQuestion.type === 'code_input'" :question="currentQuestion"
@@ -69,6 +69,7 @@ import api from '../../api'
 import { isQuestionAnswered } from '../../utils/answers'
 import MarkdownBody from '../../components/MarkdownBody.vue'
 import SubmissionAnswer from '../../components/SubmissionAnswer.vue'
+import QuestionLayout from '../../components/QuestionLayout.vue'
 import IntermediateCheckButton from '../../components/IntermediateCheckButton.vue'
 import ResetTemplateButton from '../../components/ResetTemplateButton.vue'
 import TextInputQuestion from '../../components/questions/TextInputQuestion.vue'
@@ -135,9 +136,3 @@ function formatTime(s) {
   return `${Math.floor(s / 60)}:${(s % 60).toString().padStart(2, '0')}`
 }
 </script>
-
-<style scoped>
-.ge-question-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 1.5rem; align-items: start; }
-.ge-question-split > * { min-width: 0; }
-@media (max-width: 999px) { .ge-question-split { grid-template-columns: minmax(0, 1fr); } }
-</style>

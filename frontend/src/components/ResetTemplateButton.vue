@@ -1,5 +1,5 @@
 <template>
-  <button v-if="hasStarterCode && !readonly" type="button" class="btn btn-sm btn-outline-secondary mt-2"
+  <button v-if="hasStarterCode && !readonly" type="button" class="btn btn-sm btn-link text-secondary"
     :disabled="code === starterCode" @click="resetToTemplate">
     <AppIcon name="retry" />Вернуть шаблон
   </button>

@@ -73,7 +73,7 @@
 
         <!-- Auto-check result (ai/docker/exact/checker) -->
         <div v-if="isAutoCheck(q)" class="mb-3">
-          <div v-if="answer(q.id)?.check_state === 'checking'" class="text-muted small">
+          <div v-if="answer(q.id)?.check_state === 'checking' && !executionId(q.id)" class="text-muted small">
             <span class="spinner-border spinner-border-sm me-1" /> Проверяется...
           </div>
           <div v-else-if="answer(q.id)?.check_state === 'checked' || answer(q.id)?.check_state === 'error'" class="mb-2">
@@ -86,7 +86,7 @@
             </div>
             <pre v-if="answer(q.id)?.check_comment" class="mb-0 p-2 bg-body-tertiary rounded small" style="white-space: pre-wrap; word-break: break-word">{{ answer(q.id).check_comment }}</pre>
           </div>
-          <div v-else class="d-flex align-items-center gap-2">
+          <div v-else-if="answer(q.id)?.check_state !== 'checking'" class="d-flex align-items-center gap-2">
             <span class="text-muted small">Не проверено</span>
             <button v-if="attempt.finished_at && isAsyncCheck(q)" class="btn btn-sm btn-outline-secondary" @click="recheck(q.id, answer(q.id).id)">
               <AppIcon name="play" />Запустить проверку

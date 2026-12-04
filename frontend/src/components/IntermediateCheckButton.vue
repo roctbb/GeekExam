@@ -1,11 +1,10 @@
 <template>
-  <div v-if="question.allow_intermediate_check && question.check_type !== 'manual' && !readonly" class="mt-2">
-    <button type="button" class="btn btn-sm btn-outline-primary"
+  <div v-if="question.allow_intermediate_check && question.check_type !== 'manual' && !readonly">
+    <button type="button" class="btn btn-sm btn-primary"
       :disabled="busy || (result?.check_state && !['pending', 'error'].includes(result.check_state))"
+      :aria-busy="busy || result?.check_state === 'checking' || undefined"
       @click="$emit('check')">
-      <span v-if="busy || result?.check_state === 'checking'" class="spinner-border spinner-border-sm me-1" />
-      <AppIcon v-else name="circle-check" />
-      {{ result?.check_state === 'intermediate' ? 'Ответ проверен' : 'Проверить' }}
+      <AppIcon name="play" />Проверить
     </button>
   </div>
 </template>
