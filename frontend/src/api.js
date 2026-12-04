@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { proveInClassroom, waitForGuardPolicy } from './utils/autoDeviceBinding'
+import { screenCapture } from './utils/screenCapture'
 
 const api = axios.create({ baseURL: '/api', withCredentials: true, timeout: 15000 })
 
@@ -7,6 +8,7 @@ const api = axios.create({ baseURL: '/api', withCredentials: true, timeout: 1500
 const snapshots = new Map()
 const snapshotKey = config => JSON.stringify([config.baseURL, config.url, config.params || {}])
 api.interceptors.request.use(config => {
+  if (screenCapture.state.token && !config.headers['X-Screen-Token']) config.headers['X-Screen-Token'] = screenCapture.state.token
   if (config.url?.includes('logout') || config.url?.includes('/auth/')) snapshots.clear()
   if (config.method === 'get') {
     const cached = snapshots.get(snapshotKey(config))
@@ -50,9 +52,17 @@ api.interceptors.response.use(
     if (response?.status === 403 && response.data?.error_code === 'guard_authorization_required') {
       window.dispatchEvent(new CustomEvent('geekexam:guard-denied', { detail: err }))
     }
+    if (response?.status === 423) window.dispatchEvent(new CustomEvent('geekexam:attempt-blocked', { detail: err }))
     return Promise.reject(err)
   }
 )
+
+screenCapture.configure({
+  upload: (id, token, blob) => api.post(`/screen-sessions/${id}/frames`, blob, {
+    headers: { 'Content-Type': 'image/webp', 'X-Screen-Token': token }, timeout: 10000,
+  }),
+  report: (id, token, reason) => api.post(`/screen-sessions/${id}/stop`, { reason }, { headers: { 'X-Screen-Token': token } }),
+})
 
 export default {
   me: () => api.get('/me'),
@@ -75,6 +85,11 @@ export default {
   extendTestTime: (id, timeLimit, minutes = 15) => api.post(`/tests/${id}/extend-time`, { minutes, expected_time_limit: timeLimit }),
   setTestCode: (id, code) => api.put(`/tests/${id}/code`, { code }),
   getTestAttempts: (id) => api.get(`/tests/${id}/attempts`),
+  pauseAttempt: (id, paused) => api.post(`/attempts/${id}/pause`, { paused }),
+  pauseTest: (id, paused) => api.post(`/tests/${id}/pause`, { paused }),
+  attemptControl: id => api.get(`/attempts/${id}/control`),
+  startScreen: id => api.post(`/attempts/${id}/screen/start`),
+  recording: id => api.get(`/attempts/${id}/recording`),
   getQuestionReviewSummary: (id) => api.get(`/tests/${id}/question-review`),
   getQuestionReview: (testId, order, signal) => api.get(`/tests/${testId}/question-review/${order}`, { signal }),
   getPresence: id => api.get(`/tests/${id}/presence`),

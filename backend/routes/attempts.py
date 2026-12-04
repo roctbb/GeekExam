@@ -16,6 +16,10 @@ from attempt_lifecycle import release_restrictions, finish_locked_attempt, restr
 from presence_models import PresenceConfig
 from precheck_results import credited_value
 import guard_admission as guard
+import screen_recording as screen
+from recording_models import ScreenSession
+from dataclasses import asdict
+from attempt_pauses import timing
 
 attempts_bp = Blueprint('attempts', __name__)
 attempts_bp.before_app_request(guard.verify_request_proof)
@@ -153,14 +157,7 @@ def _topic_summary(attempt):
 
 
 def _attempt_timing(attempt, time_limit):
-    server_now = datetime.utcnow()
-    time_left = None
-    time_deadline_at = None
-    if time_limit and attempt.started_at:
-        time_deadline_at = attempt.started_at + timedelta(minutes=time_limit)
-        if not attempt.finished_at:
-            time_left = max(0, int((time_deadline_at - server_now).total_seconds()))
-    return dict(time_left=time_left, server_time=utc_iso(server_now), time_deadline_at=utc_iso(time_deadline_at))
+    return timing(attempt, time_limit)
 
 
 def _attempt_detail(attempt, include_check_config=False):
@@ -208,9 +205,11 @@ def _attempt_detail(attempt, include_check_config=False):
         'id': attempt.id,
         'test_id': attempt.test_id,
         'test_title': attempt.test.title,
+        'user_name': attempt.user.name,
         'variant_id': attempt.variant_id,
         'strict_mode': bool(config and config.strict_mode),
         'guard_required': guard.requires_guard(config),
+        'recording_required': attempt.recording_required,
         'started_at': utc_iso(attempt.started_at),
         'finished_at': utc_iso(attempt.finished_at),
         'is_checked': attempt.is_checked,
@@ -261,11 +260,27 @@ def join_test():
         return jsonify({'error': 'Вы уже проходили этот тест', 'attempt_id': existing.id}), 422
 
     admission = None
+    recording = None
     if guard.requires_guard(config):
         admission = guard.Admission.for_test(test.id, config, user_id, existing)
-        if 'guard_ticket' not in data and 'proof_ids' not in data:
-            return guard.start_proof(admission)
-        candidate, proof_id = guard.consume_proof(admission, data.get('guard_ticket'), data.get('proof_ids'))
+        if screen.required(config) and data.get('recording_id'):
+            recording = db.session.get(ScreenSession, str(data['recording_id']))
+            if (not recording or recording.test_id != test.id or recording.user_id != user_id
+                    or recording.config_version != config.version or not screen.authorized(recording)
+                    or not screen.fresh(recording) or recording.attempt_id not in (None, existing.id if existing else None)
+                    or recording.admission != asdict(admission)):
+                return screen.jsonify_error('Повторите подготовку записи экрана.', 'screen_required')
+            candidate, proof_id = recording.candidate, recording.proof_id
+            if not candidate or not guard.confirmed_evidence(candidate, user_id):
+                return guard.admission_error('Подтверждение сети истекло. Повторите вход.')
+        else:
+            if 'guard_ticket' not in data and 'proof_ids' not in data:
+                return guard.start_proof(admission, prepare_screen=screen.required(config), test_title=test.title, resuming=existing is not None)
+            candidate, proof_id = guard.consume_proof(admission, data.get('guard_ticket'), data.get('proof_ids'))
+            if screen.required(config):
+                return jsonify(test_title=test.title, resuming=existing is not None,
+                    screen_recording=screen.prepare(test.id, user_id, config.version,
+                    admission=admission, candidate=candidate, proof_id=proof_id)), 202
         with guard.confirmed_course_access(admission, candidate):
             test = Test.query.filter_by(id=admission.test_id, code=code, is_active=True).with_for_update().first()
             if not test:
@@ -278,14 +293,16 @@ def join_test():
                 if existing.finished_at:
                     return jsonify(error='Вы уже проходили этот тест', attempt_id=existing.id), 422
                 guard.record_binding(existing, admission, candidate, proof_id)
+                if recording:
+                    screen.attach(existing, recording)
                 db.session.commit()
                 guard.remember_admission(existing, admission, candidate)
                 return jsonify(attempt_id=existing.id)
-            return _create_attempt(test, user_id, admission, candidate, proof_id)
+            return _create_attempt(test, user_id, admission, candidate, proof_id, recording)
     return _create_attempt(test, user_id)
 
 
-def _create_attempt(test, user_id, admission=None, candidate=None, proof_id=None):
+def _create_attempt(test, user_id, admission=None, candidate=None, proof_id=None, recording=None):
     available = test.current_variants
     if not available or db.session.scalar(db.select(db.exists().where(
             Variant.test_id == test.id, Variant.archived.is_(False), ~Variant.questions.any()))):
@@ -311,6 +328,14 @@ def _create_attempt(test, user_id, admission=None, candidate=None, proof_id=None
             guard.record_binding(attempt, admission, candidate, proof_id)
             if admission.strict:
                 attempt.started_at = datetime.utcnow()
+        if test.attempts_paused:
+            attempt.paused_at = attempt.started_at
+            from presence_service import event
+            event(test.id, f'pause-inherited:{attempt.id}', 'attempt_paused', attempt.started_at,
+                  attempt_id=attempt.id, details={'inherited': True})
+        if recording:
+            from screen_recording import attach
+            attach(attempt, recording)
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
@@ -376,7 +401,7 @@ def finish_attempt(attempt_id):
     attempt = Attempt.query.filter_by(id=attempt_id).with_for_update().first_or_404()
     if attempt.user_id != current_user_id():
         return jsonify({'error': 'Forbidden'}), 403
-    if not guard.attempt_access_allowed(attempt):
+    if not guard.attempt_access_allowed(attempt, control_only=True):
         return guard.admission_error()
 
     if not finish_locked_attempt(attempt):

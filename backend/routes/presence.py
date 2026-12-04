@@ -152,7 +152,7 @@ def settings(test_id):
 @presence_bp.put('/tests/<int:test_id>/presence')
 @teacher_required
 def configure(test_id):
-    data = body({'version', 'enabled', 'room_id', 'require_guard', 'strict_mode'})
+    data = body({'version', 'enabled', 'room_id', 'require_guard', 'strict_mode', 'record_screen'})
     if type(data.get('version')) is not int or type(data.get('enabled')) is not bool:
         abort(422)
     if 'require_guard' in data and type(data['require_guard']) is not bool:
@@ -168,6 +168,13 @@ def configure(test_id):
         return jsonify(error='Настройки уже изменены. Обновите страницу.'), 409
     require_guard = data.get('require_guard', requires_guard(config))
     strict_mode = data.get('strict_mode', bool(config and config.strict_mode))
+    record_screen = data.get('record_screen', bool(config and config.record_screen))
+    if type(record_screen) is not bool or (record_screen and not strict_mode):
+        return jsonify(error='Запись экрана доступна только в строгом режиме.'), 422
+    if record_screen:
+        import config as environment
+        if not environment.S3_BUCKET:
+            return jsonify(error='Сначала настройте закрытое S3-хранилище записей.'), 422
     if strict_mode:
         require_guard = True
     if require_guard and not room_id:
@@ -186,10 +193,11 @@ def configure(test_id):
     if data['version'] != (config.version if config else 0):
         return jsonify(error='Настройки уже изменены. Обновите страницу.'), 409
     config = config or service.ensure_config(test)
-    if (strict_mode != bool(config.strict_mode) or (strict_mode and config.guard_room_id != room_id)):
+    if (record_screen != bool(config.record_screen) or strict_mode != bool(config.strict_mode) or (strict_mode and config.guard_room_id != room_id)):
         if Attempt.query.filter_by(test_id=test_id, finished_at=None).first():
             return jsonify(error='Изменить строгий режим или его кабинет можно после завершения открытых попыток.'), 409
     config.strict_mode = strict_mode
+    config.record_screen = record_screen
     if config.guard_room_id != room_id or (config.require_guard and not require_guard):
         attempts = db.session.execute(db.select(Attempt).where(Attempt.test_id == test_id).order_by(Attempt.id).with_for_update()).scalars()
         for attempt in attempts:

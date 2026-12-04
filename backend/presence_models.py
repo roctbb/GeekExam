@@ -13,6 +13,7 @@ class PresenceConfig(db.Model):
     enabled = db.Column(db.Boolean, nullable=False, default=True)
     require_guard = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     strict_mode = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    record_screen = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     guard_room_id = db.Column(db.String(36))
     guard_room_name = db.Column(db.String(120))
     configured_by = db.Column(db.Integer, db.ForeignKey('users.id'))

@@ -7,7 +7,7 @@ celery = Celery(
     'geekexam',
     broker=CELERY_BROKER,
     backend=CELERY_BROKER,
-    include=['celery_tasks.check_answer', 'celery_tasks.execution', 'celery_tasks.presence'],
+    include=['celery_tasks.check_answer', 'celery_tasks.execution', 'celery_tasks.presence', 'celery_tasks.recordings'],
 )
 
 celery.conf.update(
@@ -18,10 +18,15 @@ celery.conf.update(
     task_default_queue=os.getenv('CELERY_QUEUE', 'geekexam_auditor'),
     worker_prefetch_multiplier=1,
     task_routes={
+        'celery_tasks.recordings.collect': {'queue': os.getenv('CELERY_PRESENCE_QUEUE', 'presence_queue')},
+        'celery_tasks.recordings.*': {'queue': 'recording_queue'},
         'celery_tasks.presence.notify': {'queue': 'notification_queue'},
         'celery_tasks.presence.*': {'queue': os.getenv('CELERY_PRESENCE_QUEUE', 'presence_queue')},
     },
     beat_schedule={
+        'check-screen-recordings': {'task': 'celery_tasks.recordings.collect', 'schedule': 5.0},
+        'upload-screen-recordings': {'task': 'celery_tasks.recordings.upload', 'schedule': 5.0},
+        'prune-screen-recordings': {'task': 'celery_tasks.recordings.prune', 'schedule': 3600.0},
         'send-wifi-alerts': {'task': 'celery_tasks.presence.notify', 'schedule': 5.0},
         'renew-exam-restrictions': {'task': 'celery_tasks.presence.renew_restrictions', 'schedule': 30.0},
         'collect-presence': {'task': 'celery_tasks.presence.collect', 'schedule': 5.0},

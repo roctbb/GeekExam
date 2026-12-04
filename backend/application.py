@@ -17,4 +17,5 @@ app.config.update(
 db.init_app(app)
 import execution_models  # noqa: E402,F401: register migration metadata
 import presence_models  # noqa: E402,F401
+import recording_models  # noqa: E402,F401
 migrate = Migrate(app, db)

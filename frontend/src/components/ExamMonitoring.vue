@@ -27,6 +27,11 @@
           <label class="form-check-label" for="monitor-strict">Строгий режим</label>
           <p class="form-text mb-0">Попытка закрепляется за одним устройством в сети кабинета. До сдачи на нём доступны только разрешённые ресурсы. Материалы курсов CodingProjects закрываются для аккаунта ученика на всех устройствах.</p>
         </div>
+        <div v-if="strictMode" class="form-check mb-2">
+          <input id="monitor-record-screen" v-model="recordScreen" type="checkbox" class="form-check-input" :disabled="saving" @change="dirty = true">
+          <label class="form-check-label" for="monitor-record-screen">Требовать запись полного экрана</label>
+          <p class="form-text mb-0">Без звука, кадр раз в 3 секунды. Перед началом ученик подтверждает сеть и доступ к экрану. Хранение — 90 дней.</p>
+        </div>
         <div class="form-check mb-2">
           <input id="monitor-require-guard" v-model="requireGuard" type="checkbox" class="form-check-input" :disabled="saving || strictMode" @change="changeGuardRequirement">
           <label class="form-check-label" for="monitor-require-guard">Требовать авторизацию устройства в Guard</label>
@@ -114,6 +119,7 @@ const props = defineProps({ testId: [String, Number], data: Object, stale: Boole
 const emit = defineEmits(['refresh'])
 const settings = ref(props.settingsOnly), rooms = ref([]), roomId = ref(null), enabled = ref(true), requireGuard = ref(false)
 const strictMode = ref(false)
+const recordScreen = ref(false)
 const dirty = ref(false), draftVersion = ref(0), saving = ref(false), actionError = ref('')
 const dialog = ref(null), selected = ref(null), events = ref([]), historyLoading = ref(false), historyError = ref(''), notes = ref({}), reviewing = ref(null)
 const candidates = ref([]), candidateError = ref(''), candidateLoading = ref(false), sessionId = ref(''), clientId = ref(''), confirmed = ref(false), binding = ref(false)
@@ -130,9 +136,11 @@ function applyConfig(config) {
   roomId.value = config.room_id
   enabled.value = config.enabled
   strictMode.value = Boolean(config.strict_mode)
+  recordScreen.value = Boolean(config.record_screen)
   requireGuard.value = config.require_guard
   draftVersion.value = config.version
 }
+titles.screen_interrupted = 'Запись экрана прервана'
 watch(() => props.data?.config, config => {
   if (!config || dirty.value) return
   const wasRequired = requireGuard.value
@@ -144,6 +152,7 @@ async function loadRooms() { try { rooms.value = (await api.getPresenceRooms()).
 function toggleSettings() { settings.value = !settings.value; if (settings.value && requireGuard.value && props.data?.guard_configured) loadRooms() }
 function changeStrictMode() {
   if (strictMode.value) requireGuard.value = true
+  else recordScreen.value = false
   changeGuardRequirement()
 }
 function changeGuardRequirement() {
@@ -156,7 +165,7 @@ async function saveConfig() {
   saving.value = true; actionError.value = ''
   try {
     const { data } = await api.configurePresence(props.testId, {
-      version: draftVersion.value, enabled: enabled.value, room_id: roomId.value, require_guard: requireGuard.value, strict_mode: strictMode.value,
+      version: draftVersion.value, enabled: enabled.value, room_id: roomId.value, require_guard: requireGuard.value, strict_mode: strictMode.value, record_screen: recordScreen.value,
     })
     applyConfig(data.config)
     dirty.value = false

@@ -253,7 +253,7 @@ def event_view(row):
         'ended_at':utc_iso(row.ended_at),'exam_continued_at':utc_iso(row.exam_continued_at),
         'review_required':row.review_required,'reviewed_at':utc_iso(row.reviewed_at),
         'review_note':row.review_note,'details':row.details,
-        'notification_status':row.wifi_alert.status if row.kind=='device_disconnected' and row.wifi_alert else None}
+        'notification_status':row.wifi_alert.status if row.wifi_alert else None}
 
 
 def settings_view(config):
@@ -261,6 +261,7 @@ def settings_view(config):
             'config': {'enabled': config.enabled if config else True,
                        'require_guard': bool(config and config.require_guard),
                        'strict_mode': bool(config and config.strict_mode),
+                       'record_screen': bool(config and config.record_screen),
                        'room_id': config.guard_room_id if config else None,
                        'room_name': config.guard_room_name if config else None,
                        'version': config.version if config else 0}}
@@ -269,6 +270,8 @@ def settings_view(config):
 def snapshot(test):
     at=now();config=db.session.get(PresenceConfig,test.id)
     attempts=db.session.execute(db.select(Attempt).where(Attempt.test_id==test.id)).scalars().all()
+    from screen_recording import states
+    recordings = states(attempts, at)
     rows={row.attempt_id:row for row in db.session.execute(db.select(AttemptPresence).where(AttemptPresence.attempt_id.in_([a.id for a in attempts]))).scalars()}
     events=db.session.execute(db.select(PresenceEvent).where(PresenceEvent.test_id==test.id,
         PresenceEvent.attempt_id.is_(None)).order_by(PresenceEvent.started_at.desc()).limit(50)).scalars().all()
@@ -290,7 +293,7 @@ def snapshot(test):
         total, reviews, guard_admitted = counts.get(attempt.id, (0, 0, 0))
         current=state.guard_state if state else 'unbound'
         if state and state.guard_checked_at and at-state.guard_checked_at>timedelta(seconds=GUARD_TTL) and not attempt.finished_at:current='unknown'
-        result.append({'attempt_id':attempt.id,'guard_admitted':bool(guard_admitted),'exam':exam,'guard':{'state':current,
+        result.append({'attempt_id':attempt.id,'recording':recordings.get(attempt.id),'guard_admitted':bool(guard_admitted),'exam':exam,'guard':{'state':current,
             'reason':state.guard_reason if state else None,'since':utc_iso(state.guard_since) if state else None,
             'last_confirmed_at':utc_iso(state.guard_last_confirmed_at) if state else None,
             'checked_at':utc_iso(state.guard_checked_at) if state else None,
@@ -298,4 +301,6 @@ def snapshot(test):
             'binding_confirmed_at':utc_iso(state.binding_confirmed_at) if state else None},
             'review_count':reviews or 0,'event_count':total})
     return {'server_time':utc_iso(at),'heartbeat_ttl_seconds':HEARTBEAT_TTL,**settings_view(config),
+            'test_title':test.title,'classroom_paused':bool(test.attempts_paused),
+            'manual_pause_count':sum(bool(a.manual_paused) for a in attempts if not a.finished_at),
             'attempts':result,'classroom_events':[event_view(row) for row in events if row.attempt_id is None]}

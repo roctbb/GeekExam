@@ -30,9 +30,12 @@ def requires_guard(config):
     return bool(config and config.require_guard)
 
 
-def attempt_access_allowed(attempt, *, presence_only=False, socket_proof=None):
+def attempt_access_allowed(attempt, *, presence_only=False, socket_proof=None, control_only=False):
     if attempt.finished_at:
         return True
+    if not presence_only and not control_only:
+        from screen_recording import enforce
+        enforce(attempt)
     config = db.session.get(PresenceConfig, attempt.test_id)
     if not requires_guard(config):
         return True
@@ -94,7 +97,7 @@ def _serializer():
     return URLSafeTimedSerializer(current_app.secret_key, salt='geekexam-guard-admission')
 
 
-def start_proof(admission, *, operation=None, status=202):
+def start_proof(admission, *, operation=None, status=202, prepare_screen=False, test_title=None, resuming=False):
     client_id = str(uuid4())
     db.session.rollback()
     try:
@@ -116,7 +119,9 @@ def start_proof(admission, *, operation=None, status=202):
     ticket = _serializer().dumps({
         'context': admission.ticket_context(), 'operation': operation, 'client_id': client_id, 'proof_ids': [item['id'] for item in items],
     })
-    response = jsonify(guard_proof={'ticket': ticket, 'items': items})
+    response = jsonify(guard_proof={'ticket': ticket, 'items': items},
+        **({'record_screen_required': True} if prepare_screen else {}),
+        **({'test_title': test_title, 'resuming': resuming} if test_title else {}))
     response.headers['Cache-Control'] = 'no-store'
     response.status_code = status
     return response
@@ -166,6 +171,8 @@ def consume_proof(admission, ticket, proof_ids, *, operation=None):
             if failure.reason == 'proof_not_ready':
                 unconfirmed = True
                 continue
+            if failure.reason in ('access_denied', 'different_device'):
+                _record_lan_observation(admission, operation, False)
             abort(_guard_error(failure))
         if confirmed_evidence(candidate, admission.user_id):
             if admission.strict:
@@ -175,14 +182,22 @@ def consume_proof(admission, ticket, proof_ids, *, operation=None):
                 if admission.restriction_id and (handle, candidate['device_id'], candidate['router_id']) != (
                         admission.restriction_id, admission.device_id, admission.router_id):
                     abort(_guard_error(guard_client.GuardUnavailable('different_device')))
+            _record_lan_observation(admission, operation, True)
             return candidate, proof_id
     if unconfirmed and operation:
+        _record_lan_observation(admission, operation, False)
         # A busy LAN listener or a lost reply does not confirm this operation.
         response = jsonify(error='Пока не удалось подтвердить связь с кабинетом.', error_code='guard_proof_unconfirmed')
         response.status_code = 403
         response.headers['Cache-Control'] = 'no-store'
         abort(response)
     abort(admission_error())
+
+
+def _record_lan_observation(admission, operation, confirmed):
+    if admission.strict and operation and type(operation[-1]) is int:
+        from screen_recording import lan_observation
+        lan_observation(operation[-1], admission.user_id, confirmed=confirmed)
 
 
 def confirmed_evidence(candidate, user_id):

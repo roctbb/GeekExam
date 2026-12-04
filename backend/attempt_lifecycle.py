@@ -19,8 +19,10 @@ def release_restrictions(handles):
 
 
 def attempt_deadline(attempt):
+    if attempt.paused_at:
+        return None
     if attempt.test.time_limit is not None and attempt.started_at is not None:
-        return attempt.started_at + timedelta(minutes=attempt.test.time_limit)
+        return attempt.started_at + timedelta(minutes=attempt.test.time_limit, seconds=attempt.paused_seconds or 0)
     return None
 
 

@@ -47,7 +47,7 @@ def register_socket_handlers(socketio):
             if not isinstance(proof, dict):
                 return {'error': 'Forbidden'}
             try:
-                access = attempt_access_allowed(attempt, socket_proof=proof)
+                access = attempt_access_allowed(attempt, socket_proof=proof, control_only=True)
             except HTTPException as error:
                 response = error.get_response()
                 if response.status_code == 428:

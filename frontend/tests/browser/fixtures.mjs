@@ -46,6 +46,11 @@ export async function mockPlatform(page, role = 'student') {
       state.attempt.finished_at = new Date().toISOString()
       return route.fulfill({ json: { status: 'finished' } })
     }
+    if (path === '/api/attempts/1/control') {
+      const { id, strict_mode, recording_required, paused, manual_paused, classroom_paused, finished_at, time_left, time_deadline_at } = state.attempt
+      return route.fulfill({ json: { id, strict_mode, recording_required, paused, manual_paused, classroom_paused, finished_at,
+        time_left, time_deadline_at, recording_ready: !recording_required, server_time: new Date().toISOString() } })
+    }
     if (path === '/api/attempts/1' || path === '/api/my-attempts/1/results') {
       state.reads++
       return route.fulfill({ json: { ...state.attempt, server_time: new Date().toISOString() } })

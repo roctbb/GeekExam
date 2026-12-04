@@ -12,3 +12,5 @@ pyjwt==2.9.0
 requests==2.32.3
 gunicorn==22.0.0
 eventlet==0.36.1
+boto3==1.44.18
+Pillow==13.0.0

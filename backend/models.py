@@ -37,6 +37,7 @@ class Test(db.Model):
     group = db.relationship('TestGroup', back_populates='tests')
     variants = db.relationship('Variant', backref='test', cascade='all, delete-orphan', order_by='Variant.order')
     activated_by = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='SET NULL'))
+    attempts_paused = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     creator = db.relationship('User', foreign_keys=[created_by], backref='tests')
 
     @property
@@ -81,6 +82,11 @@ class Attempt(db.Model):
     variant_id = db.Column(db.Integer, db.ForeignKey('variants.id'), nullable=False)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
     started_at = db.Column(db.DateTime, default=datetime.utcnow)
+    manual_paused = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    paused_at = db.Column(db.DateTime)
+    paused_seconds = db.Column(db.Float, nullable=False, default=0, server_default='0')
+    recording_required = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    screen_session_id = db.Column(db.String(36))
     finished_at = db.Column(db.DateTime, nullable=True)
     is_checked = db.Column(db.Boolean, default=False, nullable=False)
     total_points = db.Column(db.Float(precision=53), nullable=True)

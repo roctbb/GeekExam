@@ -3,31 +3,92 @@
     <div class="card-body p-4">
       <div class="ge-join-icon"><AppIcon name="key" /></div>
       <h4 class="fw-bold mb-1">Войти в тест</h4>
-      <p class="text-muted small mb-4">Введите код от преподавателя</p>
-      <input v-model="code" type="text" class="form-control form-control-lg text-uppercase mb-3"
-        placeholder="КОД" maxlength="20" :disabled="loading" @keyup.enter="join" />
+      <p v-if="testTitle" class="fw-semibold mb-3">{{ testTitle }}</p>
+      <ol v-if="step !== 'code'" class="list-unstyled d-flex gap-2 small text-muted mb-3" aria-label="Этапы входа">
+        <li>Код ✓</li><li aria-hidden="true">→</li><li :class="{'fw-semibold text-primary':step === 'network'}" :aria-current="step === 'network' ? 'step' : undefined">Сеть {{ step === 'screen' ? '✓' : '' }}</li><li aria-hidden="true">→</li><li :class="{'fw-semibold text-primary':step === 'screen'}" :aria-current="step === 'screen' ? 'step' : undefined">Экран</li>
+      </ol>
+      <template v-if="step === 'code'">
+        <p class="text-muted small mb-4">Введите код от преподавателя</p>
+        <input v-model="code" type="text" class="form-control form-control-lg text-uppercase mb-3"
+          placeholder="КОД" maxlength="20" :disabled="loading" @keyup.enter="join" />
+      </template>
+      <template v-else-if="step === 'network'">
+        <h5>1. Доступ к локальной сети</h5>
+        <p>Подключитесь к сети кабинета и разрешите браузеру доступ к локальной сети. Это нужно для подтверждения устройства через Guard.</p>
+        <p class="small text-muted">Если ранее нажали «Запретить», откройте настройки сайта рядом с адресом страницы и разрешите доступ к локальной сети. Затем повторите проверку.</p>
+      </template>
+      <template v-else>
+        <h5>2. Запись полного экрана</h5>
+        <p>Выберите «Весь экран» и разрешите демонстрацию. Запись без звука доступна преподавателю для разбора контрольной и хранится 90 дней.</p>
+        <p class="small text-muted">Окно и вкладка не подходят. {{ resuming ? 'Вы продолжаете прежнюю попытку. Таймер не сбрасывается.' : 'Таймер начнётся после подтверждения записи сервером.' }}</p>
+      </template>
       <div v-if="error" class="alert alert-danger py-2 small" role="alert">{{ error }}</div>
-      <button class="btn btn-primary btn-lg w-100" :disabled="loading" @click="join">
+      <button class="btn btn-primary btn-lg w-100" :disabled="loading" @click="advance">
         <span v-if="loading" class="spinner-border spinner-border-sm me-1" />
         <AppIcon v-else name="play" />
-        {{ checkingGuard ? 'Проверяем устройство…' : 'Начать' }}
+        {{ loading ? 'Проверяем…' : step === 'network' ? 'Разрешить доступ и проверить сеть' : step === 'screen' ? 'Разрешить запись экрана' : 'Продолжить' }}
       </button>
+      <button v-if="step !== 'code'" class="btn btn-link w-100 mt-2" :disabled="loading" @click="backToCode">Назад · Изменить код</button>
       <RouterLink to="/my-results" class="ge-join-results"><AppIcon name="results" />Мои результаты</RouterLink>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '../api'
 import { proveInClassroom, waitForGuardPolicy } from '../utils/autoDeviceBinding'
+import { screenCapture } from '../utils/screenCapture'
 
 const router = useRouter()
 const code = ref('')
 const error = ref('')
 const loading = ref(false)
 const checkingGuard = ref(false)
+const step = ref('code')
+const testTitle = ref(''), resuming = ref(false)
+let pending, leaving = false
+
+async function receive(data) {
+  if (data.test_title) testTitle.value = data.test_title
+  if (data.resuming !== undefined) resuming.value = data.resuming
+  if (data.guard_proof) {
+    if (data.record_screen_required) { pending = data.guard_proof; step.value = 'network' }
+    else await receive((await confirmGuard(code.value, data.guard_proof)).data)
+  }
+  else if (data.screen_recording) { pending = data.screen_recording; step.value = 'screen' }
+  else if (data.attempt_id) { leaving = true; router.push(`/attempt/${data.attempt_id}`) }
+}
+function backToCode() {
+  screenCapture.dispose()
+  pending = null; error.value = ''; testTitle.value = ''; step.value = 'code'; resuming.value = false
+}
+
+async function advance() {
+  if (step.value === 'code') return join()
+  if (loading.value) return
+  loading.value = true; error.value = ''
+  try {
+    if (step.value === 'network') {
+      // Start a fresh proof on every retry: denied permission must not burn the flow.
+      const initial = await api.joinTest(code.value)
+      if (!initial.data.guard_proof) { await receive(initial.data); return }
+      const result = await confirmGuard(code.value, initial.data.guard_proof)
+      await receive(result.data)
+    } else {
+      await screenCapture.start(pending)
+      const result = await api.joinTest(code.value, { recording_id: pending.id })
+      await receive(result.data)
+    }
+  } catch (e) {
+    error.value = e.response?.data?.error || screenCapture.state.error || e.message || 'Разрешение не получено. Повторите проверку.'
+    if (e.response?.data?.error_code?.startsWith('guard_') || e.response?.data?.error_code === 'screen_required' || e.response?.status === 410) {
+      screenCapture.dispose(); step.value = 'network'
+    }
+  } finally { loading.value = false; checkingGuard.value = false }
+}
+onUnmounted(() => { if (!leaving) screenCapture.dispose() })
 
 async function confirmGuard(enteredCode, { ticket, items }) {
   checkingGuard.value = true
@@ -42,8 +103,7 @@ async function join() {
   try {
     const enteredCode = code.value
     let { data } = await api.joinTest(enteredCode)
-    if (data.guard_proof) ({ data } = await confirmGuard(enteredCode, data.guard_proof))
-    router.push(`/attempt/${data.attempt_id}`)
+    await receive(data)
   } catch (e) {
     const data = e.response?.data
     if (data?.attempt_id) {

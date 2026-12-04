@@ -1,5 +1,6 @@
 <template>
-  <div v-if="store.attempt && !networkLock" class="ge-fade-in">
+  <AttemptAccessGate :attempt-id="route.params.id" @ready="accessGranted" @blocked="accessReady = false" @status="accessStatus" @finished="accessFinished" />
+  <div v-if="store.attempt && !networkLock && accessReady" class="ge-fade-in">
     <div class="ge-attempt-toolbar">
     <div class="ge-page-header">
       <h4>{{ store.attempt.test_title }}</h4>
@@ -18,6 +19,7 @@
       <span v-if="presenceState.state === 'offline' && presenceState.lastAck"> · Последнее подтверждение: {{ new Date(presenceState.lastAck).toLocaleTimeString('ru') }}</span>
     </div>
     <p v-if="store.attempt.strict_mode && !store.attempt.finished_at" class="small text-muted mb-2">Строгий режим · Работайте с этого устройства в сети кабинета. Материалы курсов CodingProjects откроются после сдачи.</p>
+    <p v-if="store.attempt.recording_required && !store.attempt.finished_at" class="small text-muted mb-2">Запись полного экрана включена · Без звука</p>
     <p v-if="checkingNetwork" class="small text-warning mb-2" role="status">Проверяем связь с кабинетом…</p>
     <div v-if="!store.attempt.finished_at && !['idle','disabled'].includes(deviceProofState)" class="small text-muted mb-2" role="status">
       {{ deviceProofState === 'bound' ? 'Устройство привязано к попытке' : deviceProofState === 'checking' ? 'Определяем устройство в сети кабинета…' : deviceProofState === 'different_device' ? 'Эта попытка уже открыта на другом устройстве. Сообщите преподавателю.' : 'Сетевое подтверждение устройства пока не получено.' }}
@@ -113,17 +115,17 @@
       </div>
     </div>
   </div>
-  <div v-else-if="networkLock" class="alert alert-warning" role="alert">
+  <div v-else-if="networkLock && accessReady" class="alert alert-warning" role="alert">
     {{ networkLock }}
     <button class="btn btn-sm btn-outline-secondary" @click="live?.refresh()">Проверить подключение</button>
     <RouterLink to="/join" target="_blank" rel="noopener" class="btn btn-sm btn-link">Войти по коду в другой вкладке</RouterLink>
   </div>
-  <div v-else-if="loadError" class="alert alert-danger" role="alert">
+  <div v-else-if="loadError && accessReady" class="alert alert-danger" role="alert">
     {{ loadError }}
     <RouterLink v-if="guardAccessRequired" to="/join" class="btn btn-sm btn-outline-danger">Ко входу в тест</RouterLink>
     <button v-else class="btn btn-sm btn-outline-danger" @click="loadAttempt">Повторить</button>
   </div>
-  <div v-else class="text-center py-5"><div class="spinner-border" /></div>
+  <div v-else-if="accessReady" class="text-center py-5"><div class="spinner-border" /></div>
 </template>
 
 <script setup>
@@ -133,6 +135,8 @@ import { io } from 'socket.io-client'
 import { useAttemptStore } from '../stores/attempt'
 import { useAuthStore } from '../stores/auth'
 import api from '../api'
+import AttemptAccessGate from '../components/AttemptAccessGate.vue'
+import { screenCapture } from '../utils/screenCapture'
 import { isQuestionAnswered, scoreStatus, sameAnswerValue } from '../utils/answers'
 import {codeDraftForCheck} from '../utils/submissionDraft'
 import { createAnswerSaver } from '../utils/answerSaver'
@@ -176,6 +180,24 @@ const saveState = ref('idle')
 const actionError = ref('')
 const loadError = ref('')
 const networkLock = ref('')
+const accessReady = ref(false)
+function accessGranted() {
+  accessReady.value = true
+  if (!store.attempt) loadAttempt()
+  else live?.refresh()
+}
+function accessStatus(data) {
+  if (store.attempt) {
+    Object.assign(store.attempt, { paused: data.paused, manual_paused: data.manual_paused, classroom_paused: data.classroom_paused })
+    syncTimerFromAttempt(data)
+  }
+}
+function accessFinished(data) {
+  accessReady.value = true
+  networkLock.value = ''; checkingNetwork.value = false
+  if (store.attempt) showFinished(data)
+  else router.replace(`/my-results/${route.params.id}`)
+}
 const checkingNetwork = ref(false)
 let confirmedUntil = 0, connectionEpoch = 0
 
@@ -219,7 +241,7 @@ const recoveredDrafts = ref({})
 const hasRecovery = computed(() => Object.keys(recoveredDrafts.value).length > 0)
 const draftWarning = ref('')
 const checkingIds = ref(new Set())
-const answerReadonly = computed(() => !!store.attempt?.finished_at || finishing.value || saveClosed.value || timeLeft.value === 0 || hasRecovery.value)
+const answerReadonly = computed(() => !accessReady.value || !!store.attempt?.paused || !!store.attempt?.finished_at || finishing.value || saveClosed.value || timeLeft.value === 0 || hasRecovery.value)
 const drafts = createTabAnswerDrafts(`geekexam:answers:${useAuthStore().user.id}:${route.params.id}`)
 let leaveUnsaved = false
 function draftStored(ok) {
@@ -321,6 +343,7 @@ async function onIntermediateCheck() {
 }
 
 function showFinished(data) {
+  screenCapture.dispose()
   presence?.stop()
   deviceBinder?.stop()
   store.attempt.finished_at = data.finished_at || store.attempt.finished_at || new Date().toISOString()
@@ -573,7 +596,6 @@ async function loadAttempt() {
 
 onMounted(() => {
   store.attempt = null
-  loadAttempt()
   window.addEventListener('beforeunload', beforeUnload)
   window.addEventListener('online', onOnline)
   window.addEventListener('offline', lockStrictAttempt)
@@ -582,6 +604,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  screenCapture.dispose()
   presence?.stop()
   deviceBinder?.stop()
   disposed = true
