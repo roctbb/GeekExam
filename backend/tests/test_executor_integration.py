@@ -33,7 +33,7 @@ class ExecutorIntegrationTests(unittest.TestCase):
         db.init_app(self.app)
         for bp in (answers_bp, attempts_bp, executor_bp, tests_bp): self.app.register_blueprint(bp)
         self.socket = SimpleNamespace(emit=Mock())
-        self.patch(patch.dict('sys.modules', {'manage': SimpleNamespace(app=self.app, socketio=self.socket)}))
+        self.patch(patch.dict('sys.modules', dict.fromkeys(('manage', 'application', 'realtime'), SimpleNamespace(app=self.app, socketio=self.socket))))
         self.patch(patch('config.GEEKEXECUTOR_SECRET', SECRET))
         self.patch(patch('config.EXECUTOR_STORAGE_DIR', self.directory.name))
         self.patch(patch('config.EXECUTOR_CALLBACK_BASE_URL', 'https://exam.test'))

@@ -8,7 +8,7 @@ from guard_admission import attempt_access_allowed
 
 
 def publish_attempt_change(attempt):
-    from manage import socketio
+    from realtime import socketio
     try:
         for room in (f'user_{attempt.user_id}', f'test_{attempt.test_id}'):
             socketio.emit('attempt_list_updated', {'attempt_id': attempt.id}, room=room)

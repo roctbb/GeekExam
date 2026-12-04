@@ -192,7 +192,7 @@ def publish_created(run_id):
     try:
         from socket_events import publish_attempt_change
         publish_attempt_change(attempt)
-        from manage import socketio
+        from realtime import socketio
         socketio.emit('execution_created', dict(answer_id=answer.id, question_id=answer.question_id,
             execution_id=run.id, subscription=transport.subscription(run.id, attempt.user_id)), room=f'attempt_{attempt.id}')
     except Exception:
@@ -390,7 +390,7 @@ def accept_result(run_id, value, digest):
         run.applied = True
     db.session.commit()
     if payload:
-        from manage import socketio
+        from realtime import socketio
         try: socketio.emit('answer_checked', payload, room=f'attempt_{attempt.id}')
         except Exception:
             from flask import current_app

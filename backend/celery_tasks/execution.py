@@ -4,7 +4,7 @@ from celery_app import celery
 
 @celery.task(bind=True, max_retries=None, acks_late=True, reject_on_worker_lost=True)
 def dispatch_execution(self, execution_id):
-    from manage import app
+    from application import app
     from models import db
     from execution_models import ExecutionRun
     import executor_transport as transport
@@ -46,7 +46,7 @@ def dispatch_execution(self, execution_id):
 
 @celery.task
 def recover_executions():
-    from manage import app
+    from application import app
     from models import db
     from execution_models import ExecutionRun
     from sqlalchemy import or_

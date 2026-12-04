@@ -47,7 +47,7 @@ class FractionalPersistenceTests(unittest.TestCase):
             self.app.register_blueprint(bp)
         self.socketio = SimpleNamespace(emit=Mock())
         for patcher in (
-            patch.dict('sys.modules', {'manage': SimpleNamespace(app=self.app, socketio=self.socketio)}),
+            patch.dict('sys.modules', dict.fromkeys(('manage', 'application', 'realtime'), SimpleNamespace(app=self.app, socketio=self.socketio))),
         ):
             patcher.start(); self.addCleanup(patcher.stop)
         with self.app.app_context():

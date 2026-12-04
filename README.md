@@ -31,6 +31,11 @@ backend/    — Flask API + Celery
 frontend/   — Vue 3 + Bootstrap 5
 ```
 
+`backend/application.py` инициализирует БД для HTTP и Celery. Веб-сервер
+Socket.IO подключается только через `manage.py`; фоновые задачи используют
+`realtime.py` как отправитель событий через Redis, без загрузки eventlet.
+Канал `SOCKETIO_CHANNEL` и `REDIS_URL` должны совпадать у HTTP и воркеров.
+
 ## Формат JSON теста
 
 Смотри [SPEC.md](SPEC.md#7-формат-json-описания-теста) и пример в `backend/example_test.json`.

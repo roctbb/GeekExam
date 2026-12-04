@@ -44,7 +44,7 @@ class PlatformRegressionTests(unittest.TestCase):
             self.app.register_blueprint(blueprint)
         self.socketio = SocketIO(self.app, async_mode='threading')
         register_socket_handlers(self.socketio)
-        self.patch(patch.dict('sys.modules', {'manage': SimpleNamespace(app=self.app, socketio=self.socketio)}))
+        self.patch(patch.dict('sys.modules', dict.fromkeys(('manage', 'application', 'realtime'), SimpleNamespace(app=self.app, socketio=self.socketio))))
         self.directory=tempfile.TemporaryDirectory();self.addCleanup(self.directory.cleanup)
         self.secret='native-regression-secret-'*3
         self.patch(patch('config.GEEKEXECUTOR_SECRET',self.secret))

@@ -73,7 +73,7 @@ def mark_locked_attempt_finished(attempt, now=None):
 def publish_attempt_finished(attempt_id, finished_at):
     from socket_events import publish_attempt_change
     publish_attempt_change(db.session.get(Attempt, attempt_id))
-    from manage import socketio
+    from realtime import socketio
     try:
         socketio.emit('attempt_finished', {'attempt_id': attempt_id, 'finished_at': utc_iso(finished_at)},
                       room=f'attempt_{attempt_id}')

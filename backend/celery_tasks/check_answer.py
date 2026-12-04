@@ -28,7 +28,7 @@ def enqueue(task, *args, **kwargs):
 
 
 def _get_app():
-    from manage import app
+    from application import app
     return app
 
 
@@ -85,7 +85,7 @@ def _finalize_attempt_if_done_inner(attempt_id, force_recalculate=False):
 
     from socket_events import publish_attempt_change
     publish_attempt_change(attempt)
-    from manage import socketio
+    from realtime import socketio
     socketio.emit('attempt_checked', {
         'attempt_id': attempt_id,
         'total_points': total_points,
@@ -108,7 +108,7 @@ def _complete_check(answer_id, checked_value, points, comment, error=False, requ
     from models import db
     from attempt_lifecycle import lock_answer
     from checkers.check_identity import answer_fingerprint
-    from manage import socketio
+    from realtime import socketio
 
     answer, attempt = lock_answer(answer_id)
     if (not answer or not attempt or answer.check_state != 'checking'

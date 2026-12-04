@@ -5,7 +5,7 @@ from uuid import uuid4
 from execution_models import ExecutionTaskFile
 from flask import Blueprint, jsonify, request
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import defer, joinedload
 from models import db, Test, TestGroup, Variant, Question, Attempt
 from auth import teacher_required, current_user_id
 from validation import validate_test_payload
@@ -229,7 +229,7 @@ def _current_test_payload(test):
     }
 
 
-def _test_to_dict(test, include_variants=False):
+def _test_to_dict(test, include_variants=False, counts=None):
     d = {
         'id': test.id,
         'title': test.title,
@@ -240,8 +240,8 @@ def _test_to_dict(test, include_variants=False):
         'created_by': test.created_by,
         'group_id': test.group_id,
         'created_at': utc_iso(test.created_at),
-        'variant_count': len(test.current_variants),
-        'attempt_count': len(test.attempts),
+        'variant_count': counts[0] if counts is not None else len(test.current_variants),
+        'attempt_count': counts[1] if counts is not None else len(test.attempts),
     }
     if include_variants:
         source_json = None
@@ -285,8 +285,18 @@ def _test_to_dict(test, include_variants=False):
 @tests_bp.route('/api/tests', methods=['GET'])
 @teacher_required
 def list_tests():
-    tests = Test.query.order_by(Test.created_at.desc()).all()
-    return jsonify([_test_to_dict(t) for t in tests])
+    variants = (db.select(Variant.test_id, db.func.count().label('total'))
+                .where(Variant.archived.is_(False)).group_by(Variant.test_id).subquery())
+    attempts = (db.select(Attempt.test_id, db.func.count().label('total'))
+                .group_by(Attempt.test_id).subquery())
+    rows = (db.session.query(Test, db.func.coalesce(variants.c.total, 0),
+                             db.func.coalesce(attempts.c.total, 0))
+            .options(defer(Test.source_json))
+            .outerjoin(variants, variants.c.test_id == Test.id)
+            .outerjoin(attempts, attempts.c.test_id == Test.id)
+            .order_by(Test.created_at.desc()).all())
+    return jsonify([_test_to_dict(test, counts=(variant_count, attempt_count))
+                    for test, variant_count, attempt_count in rows])
 
 
 @tests_bp.route('/api/tests', methods=['POST'])
@@ -389,7 +399,7 @@ def extend_test_time(test_id):
     test.time_limit += data['minutes']
     _sync_source_params(test)
     db.session.commit()
-    from manage import socketio
+    from realtime import socketio
     for (attempt_id,) in db.session.query(Attempt.id).filter_by(test_id=test_id, finished_at=None).all():
         socketio.emit('time_limit_updated', {'test_id': test_id}, room=f'attempt_{attempt_id}')
     return jsonify(_test_to_dict(test))

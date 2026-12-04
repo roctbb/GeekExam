@@ -7,7 +7,7 @@ from config import CELERY_BROKER
 
 @celery.task(name='celery_tasks.presence.collect', expires=5, ignore_result=True)
 def collect():
-    from manage import app
+    from application import app
     from models import db, Attempt
     from presence_models import PresenceConfig
     from presence_service import collect_test,now
@@ -35,7 +35,7 @@ def collect():
 
 @celery.task(name='celery_tasks.presence.notify', expires=10, ignore_result=True)
 def notify():
-    from manage import app
+    from application import app
     from wifi_alerts import deliver_next
     from presence_service import now
     with app.app_context():
@@ -46,7 +46,7 @@ def notify():
 
 @celery.task(name='celery_tasks.presence.prune', ignore_result=True)
 def prune():
-    from manage import app
+    from application import app
     from models import db, Attempt
     from presence_models import PresenceHeartbeat
     from presence_service import now
@@ -61,7 +61,7 @@ def prune():
 def renew_restrictions():
     import course_access
     from guard_client import sync_restrictions
-    from manage import app
+    from application import app
     with app.app_context():
         bindings = course_access.active_bindings()
         sync_restrictions(renew=[row['id'] for row in bindings])

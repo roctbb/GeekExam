@@ -66,6 +66,37 @@ class TestGroupApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.client.get('/api/test-groups').json, [{'id': group_id, 'name': '8 класс'}])
 
+    def test_catalog_counts_archived_attempts_without_loading_source_or_collections(self):
+        from sqlalchemy import event
+        test_id = self.create_test()
+        empty_id = self.create_test(title='Empty attempts')
+        with self.app.app_context():
+            test = db.session.get(Test, test_id)
+            test.source_json = json.dumps({'body': 'x' * 1024 * 1024})
+            archived = Variant(test_id=test_id, title='Old', archived=True, order=1)
+            db.session.add(archived)
+            db.session.flush()
+            db.session.add_all([
+                Attempt(test_id=test_id, variant_id=test.current_variants[0].id, user_id=2, max_points=5),
+                Attempt(test_id=test_id, variant_id=archived.id, user_id=2, max_points=5),
+            ])
+            db.session.commit()
+            engine = db.engine
+        statements = []
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+        event.listen(engine, 'before_cursor_execute', capture)
+        try:
+            response = self.client.get('/api/tests')
+        finally:
+            event.remove(engine, 'before_cursor_execute', capture)
+        self.assertEqual(response.status_code, 200)
+        catalog = {row['id']: row for row in response.json}
+        self.assertEqual((catalog[test_id]['variant_count'], catalog[test_id]['attempt_count']), (1, 2))
+        self.assertEqual((catalog[empty_id]['variant_count'], catalog[empty_id]['attempt_count']), (1, 0))
+        self.assertEqual(len(statements), 1)
+        self.assertNotIn('source_json', statements[0])
+
     def test_invalid_names_and_duplicate_names_do_not_change_groups(self):
         group_id = self.group()
         for name in ('', '   ', None, 7, [], 'x' * 121):
