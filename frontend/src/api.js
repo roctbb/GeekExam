@@ -136,5 +136,6 @@ export default {
   taskFiles: url => api.get(url, {baseURL:''}),
   questionFiles: id => api.get(`/questions/${id}/files`),
   uploadQuestionFile: (id,data) => api.post(`/questions/${id}/files`,data,{timeout:120000}),
+  updateQuestionFile: (id,file,data) => api.patch(`/questions/${id}/files/${file}`,data),
   deleteQuestionFile: (id,file) => api.delete(`/questions/${id}/files/${file}`),
 }

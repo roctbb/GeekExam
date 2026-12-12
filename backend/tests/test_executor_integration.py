@@ -132,6 +132,83 @@ class ExecutorIntegrationTests(unittest.TestCase):
         self.assertEqual(updated['source_json']['variants'][0]['questions'][0]['id'], 1)
         self.assertEqual(teacher.get(f'/api/questions/1/files/{file_id}').data, b'fixture')
 
+    def upload_material(self, name='reference.txt', **options):
+        from datetime import timedelta
+        from execution_models import ExecutionTaskFile
+        response = self.client(1, 'teacher').post('/api/questions/1/files',
+            data={'file': (io.BytesIO(b'PRIVATE CHECKER CONTENT'), name), **options})
+        self.assertEqual(response.status_code, 201)
+        item = next(row for row in response.json['items'] if row['path'] == name)
+        with self.app.app_context():
+            file = db.session.get(ExecutionTaskFile, item['id'])
+            file.created_at = db.session.get(Attempt, 1).started_at - timedelta(seconds=1)
+            digest = file.artifact['blob_id']
+            db.session.commit()
+        return item, digest
+
+    def test_uploaded_internal_material_is_private_and_sent_to_checker_by_default(self):
+        item, _ = self.upload_material()
+        self.assertFalse(item['is_public'])
+        self.assertTrue(item['include_in_check'])
+        self.assertEqual(self.client().get('/api/attempts/1/questions/1/files').json['items'], [])
+        url = f"/api/attempts/1/questions/1/files/{item['id']}"
+        self.assertEqual(self.client().get(url).status_code, 403)
+        self.assertEqual(self.client(1, 'teacher').get(url).data, b'PRIVATE CHECKER CONTENT')
+        run = self.run_check()
+        snapshot = self.signed('GET', f'/api/executor/executions/{run}/input').json
+        self.assertTrue(snapshot['task']['task_files'][0]['include_in_check'])
+        self.assertFalse(snapshot['task']['task_files'][0]['is_public'])
+
+    def test_private_project_file_executes_but_is_not_a_student_source_download(self):
+        item, digest = self.upload_material('main.py', kind='starter', is_public='false', read_only='true', include_in_check='true')
+        run = self.run_check()
+        snapshot = self.signed('GET', f'/api/executor/executions/{run}/input').json
+        self.assertEqual({file['name'] for file in snapshot['files']}, {'solution.py', 'main.py'})
+        student = self.client().get(f'/api/executions/{run}')
+        self.assertEqual([file['path'] for file in student.json['files']], ['solution.py'])
+        self.assertNotIn('PRIVATE CHECKER CONTENT', student.text)
+        self.assertEqual(self.client().get(f'/api/executions/{run}/artifacts/{digest}').status_code, 403)
+        self.assertEqual(self.client(1, 'teacher').get(f'/api/executions/{run}/artifacts/{digest}').data, b'PRIVATE CHECKER CONTENT')
+
+    def test_hiding_existing_project_file_revokes_old_links_without_changing_snapshot(self):
+        item, digest = self.upload_material('main.py', kind='starter', is_public='true', read_only='true')
+        run = self.run_check()
+        original = self.signed('GET', f'/api/executor/executions/{run}/input').json
+        self.assertEqual(len(self.client().get(f'/api/executions/{run}').json['files']), 2)
+        url = f"/api/questions/1/files/{item['id']}"
+        response = self.client(1, 'teacher').patch(url, json={'is_public': False})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client().get('/api/attempts/1/questions/1/files').json['items'], [])
+        self.assertEqual(len(self.client().get(f'/api/executions/{run}').json['files']), 1)
+        self.assertEqual(self.client().get(f'/api/executions/{run}/artifacts/{digest}').status_code, 403)
+        self.assertEqual(self.signed('GET', f'/api/executor/executions/{run}/input').json, original)
+        self.assertEqual(len(self.client(1, 'teacher').get(f'/api/executions/{run}').json['files']), 2)
+        with self.app.app_context():
+            self.assertIsNone(db.session.get(Answer, 1).points)
+        self.assertEqual(self.client(1, 'teacher').patch(url, json={'is_public': True}).status_code, 200)
+        self.assertEqual(self.client().get(f'/api/executions/{run}/artifacts/{digest}').status_code, 200)
+
+    def test_only_teacher_can_change_visibility_and_only_with_a_boolean(self):
+        item, _ = self.upload_material()
+        url = f"/api/questions/1/files/{item['id']}"
+        self.assertEqual(self.client().patch(url, json={'is_public': True}).status_code, 403)
+        for value in ({}, {'is_public': 'false'}, {'is_public': True, 'include_in_check': False}):
+            with self.subTest(value=value):
+                self.assertEqual(self.client(1, 'teacher').patch(url, json=value).status_code, 422)
+        response = self.client(1, 'teacher').patch(url, json={'is_public': True})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json['is_public'])
+        self.assertEqual(self.client().get('/api/attempts/1/questions/1/files').json['items'][0]['path'], 'reference.txt')
+
+    def test_program_resources_are_public_and_private_reference_data_stays_outside_program(self):
+        item, _ = self.upload_material('data.txt', kind='resource')
+        self.assertTrue(item['is_public'])
+        response = self.client(1, 'teacher').patch(f"/api/questions/1/files/{item['id']}", json={'is_public': False})
+        self.assertEqual(response.status_code, 422)
+        response = self.client(1, 'teacher').post('/api/questions/1/files', data={
+            'file': (io.BytesIO(b'PRIVATE'), 'private.txt'), 'kind': 'resource', 'is_public': 'false'})
+        self.assertEqual(response.status_code, 422)
+
     def test_exported_question_identities_do_not_prevent_import_as_a_new_test(self):
         teacher=self.client(1,'teacher')
         payload=teacher.get('/api/tests/1').json

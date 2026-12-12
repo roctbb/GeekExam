@@ -43,7 +43,7 @@ class ExecutionTaskFile(db.Model):
     question_id = db.Column(db.Integer, db.ForeignKey('questions.id', ondelete='CASCADE'), nullable=False, index=True)
     name = db.Column(db.String(240), nullable=False)
     kind = db.Column(db.String(20), nullable=False, default='attachment')
-    is_public = db.Column(db.Boolean, nullable=False, default=True)
+    is_public = db.Column(db.Boolean, nullable=False, default=False)
     read_only = db.Column(db.Boolean, nullable=False, default=False)
     include_in_check = db.Column(db.Boolean, nullable=False, default=False)
     artifact = db.Column(db.JSON, nullable=False)

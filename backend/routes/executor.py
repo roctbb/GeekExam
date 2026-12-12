@@ -228,9 +228,10 @@ def inspect_execution(execution_id):
 def result_artifact(execution_id, digest):
     run = db.get_or_404(ExecutionRun, execution_id)
     owned_execution(run)
-    allowed = set(transport.artifact_ids(run.snapshot['files']))
+    teacher = current_role() in ('teacher', 'admin')
+    allowed = set(transport.artifact_ids(service.visible_execution_files(run, teacher)))
     allowed.update(transport.artifact_ids((run.snapshot.get('repository') or {}).get('archive')))
-    if current_role() in ('teacher', 'admin'):
+    if teacher:
         allowed.update(transport.artifact_ids(run.snapshot))
         allowed.update(transport.artifact_ids(run.result))
         allowed.update(transport.artifact_ids(run.test_report))
@@ -351,8 +352,8 @@ def question_files(question_id):
         file = request.files.get('file')
         if not file: abort(422)
         kind = request.form.get('kind', 'attachment')
-        public = request.form.get('is_public', 'true') in ('true', '1')
-        if kind not in ('attachment', 'starter', 'resource') or (kind != 'attachment' and not public): abort(422)
+        public = request.form.get('is_public', 'false' if kind == 'attachment' else 'true') in ('true', '1')
+        if kind not in ('attachment', 'starter', 'resource') or (kind == 'resource' and not public): abort(422)
         try:
             name = service.safe_path(request.form.get('path') or file.filename)
             artifact = transport.store(file.read(transport.MAX_FILE + 1))
@@ -361,11 +362,28 @@ def question_files(question_id):
         if ExecutionTaskFile.query.filter_by(question_id=question_id, deleted_at=None).count() >= 100: abort(422)
         if ExecutionTaskFile.query.filter_by(question_id=question_id, name=name, deleted_at=None).first(): abort(409)
         row = ExecutionTaskFile(id=str(uuid.uuid4()), question_id=question_id, name=name, kind=kind, is_public=public,
-            read_only=request.form.get('read_only') in ('1', 'true'), include_in_check=request.form.get('include_in_check') in ('1', 'true'), artifact=artifact)
+            read_only=request.form.get('read_only') in ('1', 'true'), include_in_check=request.form.get('include_in_check', 'true' if kind == 'attachment' else 'false') in ('1', 'true'), artifact=artifact)
         db.session.add(row); db.session.commit()
     rows = ExecutionTaskFile.query.filter_by(question_id=question_id, deleted_at=None).all()
     return jsonify(items=[dict(id=row.id, path=row.name, kind=row.kind, is_public=row.is_public,
                               read_only=row.read_only, include_in_check=row.include_in_check, bytes=row.artifact['bytes']) for row in rows]), 201 if request.method == 'POST' else 200
+
+
+@executor_bp.patch('/api/questions/<int:question_id>/files/<file_id>')
+@teacher_required
+def update_question_file(question_id, file_id):
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or set(payload) != {'is_public'} or type(payload['is_public']) is not bool:
+        abort(422)
+    lock_current_question(question_id)
+    file = ExecutionTaskFile.query.filter_by(question_id=question_id, id=file_id, deleted_at=None).first_or_404()
+    # Resources are mounted into the student's program. Private reference data
+    # belongs in an attachment, outside that program's workspace.
+    if file.kind == 'resource' and not payload['is_public']:
+        abort(422, 'Данные программы доступны её коду. Для внутренних материалов используйте вложение.')
+    file.is_public = payload['is_public']
+    db.session.commit()
+    return jsonify(id=file.id, is_public=file.is_public)
 
 
 @executor_bp.delete('/api/questions/<int:question_id>/files/<file_id>')

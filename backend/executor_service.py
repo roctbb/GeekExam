@@ -411,6 +411,25 @@ def execution_outcome(state, result_state=None, points=None):
     return 'partial' if points and points > 0 else 'failed'
 
 
+def visible_execution_files(run, teacher=False):
+    """Keep private checker files out of student views and artifact downloads."""
+    files = run.snapshot.get('files', [])
+    if teacher:
+        return files
+    hidden = {(file['name'], file['artifact']['sha256'])
+              for file in run.snapshot.get('task', {}).get('task_files', [])
+              if not file.get('is_public', True)}
+    # Hiding a previously public file must also revoke old report downloads,
+    # while preserving the original immutable execution snapshot.
+    if run.answer_id:
+        answer = db.session.get(Answer, run.answer_id)
+        if answer:
+            hidden.update((file.name, file.artifact['sha256'])
+                          for file in ExecutionTaskFile.query.filter_by(
+                              question_id=answer.question_id, is_public=False))
+    return [file for file in files if (file['name'], file['artifact']['sha256']) not in hidden]
+
+
 def run_view(run, user_id, teacher=False):
     value = dict(execution_id=run.id, state=run.state, progress=run.progress, sequence=run.sequence,
                  applied=run.applied, subscription=None if run.snapshot.get('local_check') else transport.subscription(run.id, user_id))
@@ -430,7 +449,7 @@ def run_view(run, user_id, teacher=False):
             for index, test in enumerate(run.snapshot['task']['test_config']['tests'])
             if is_public_test(test) and isinstance(test.get('input'), dict) and isinstance(test.get('output'), dict)]
     value['answer'] = run.snapshot.get('answer')
-    value['files'] = [dict(path=file['name'], bytes=file['artifact']['bytes'], artifact=file['artifact']) for file in run.snapshot['files']]
+    value['files'] = [dict(path=file['name'], bytes=file['artifact']['bytes'], artifact=file['artifact']) for file in visible_execution_files(run, teacher)]
     if run.snapshot.get('repository'):
         repository = run.snapshot['repository']
         value['repository'] = {key: repository[key] for key in ('url', 'ref', 'commit') if key in repository}
