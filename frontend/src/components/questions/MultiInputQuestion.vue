@@ -15,7 +15,7 @@
       </table>
     </div>
     <div v-for="field in standaloneFields" :key="field.name" class="ge-multi-input-row">
-      <span class="ge-multi-input-label ge-markdown" v-html="labelHtml(field)" />
+      <span class="ge-multi-input-label ge-markdown" v-mathjax v-html="labelHtml(field)" />
       <select v-if="field.options" class="form-select form-select-sm ge-multi-input-control"
         :aria-label="field.label || field.name" :value="modelValue?.[field.name] ?? ''" :disabled="readonly"
         @change="update(field.name, $event.target.value)">
@@ -37,6 +37,7 @@
 </template>
 
 <script setup>
+import { vMathjax } from '../../utils/mathjax'
 import { computed } from 'vue'
 import CheckResult from '../CheckResult.vue'
 import { renderMarkdown } from '../../utils/markdown'

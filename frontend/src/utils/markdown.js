@@ -10,6 +10,7 @@ import sql from 'highlight.js/lib/languages/sql'
 import typescript from 'highlight.js/lib/languages/typescript'
 import xml from 'highlight.js/lib/languages/xml'
 import { Marked, Renderer } from 'marked'
+import { mathExtensions } from './mathMarkdown'
 
 const languages = {
   bash,
@@ -50,6 +51,7 @@ const marked = new Marked({
   breaks: true,
   gfm: true,
   renderer,
+  extensions: mathExtensions,
 })
 
 export function renderMarkdown(source, { inline = false, relaxedBackticks = true } = {}) {

@@ -64,7 +64,7 @@
           </div>
           <div v-else-if="q.check_type === 'exact' && q.check_config.answers" class="ge-check success">
             <AppIcon name="circle-check" /> <span v-for="field in (q.ui_config?.fields || [])" :key="field.name" class="me-2">
-              <span class="ge-markdown-inline" v-html="markdownInline(field.label || field.name)" />:
+              <span class="ge-markdown-inline" v-mathjax v-html="markdownInline(field.label || field.name)" />:
               <strong>{{ q.check_config.answers[field.name] }}</strong>
             </span>
           </div>
@@ -78,6 +78,7 @@
 </template>
 
 <script setup>
+import { vMathjax } from '../utils/mathjax'
 import { ref, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { io } from 'socket.io-client'

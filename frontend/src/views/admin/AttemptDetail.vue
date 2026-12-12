@@ -54,7 +54,7 @@
           <div v-else-if="q.type === 'true_false_table'" class="mt-1">
             <span v-if="!answer(q.id)?.value?.answers?.length" class="text-muted">—</span>
             <span v-for="(v, idx) in (answer(q.id)?.value?.answers || [])" :key="idx" class="me-2 badge bg-body-tertiary text-body border ge-answer-badge">
-              <span class="ge-markdown-inline" v-html="markdownInline(q.ui_config?.statements?.[idx] || idx + 1)" />:
+              <span class="ge-markdown-inline" v-mathjax v-html="markdownInline(q.ui_config?.statements?.[idx] || idx + 1)" />:
               <strong>{{ v === true ? 'В' : v === false ? 'Н' : '—' }}</strong>
             </span>
           </div>
@@ -63,8 +63,8 @@
           <div v-else-if="q.type === 'choice_table'" class="mt-1">
             <span v-if="!answer(q.id)?.value?.answers?.length" class="text-muted">—</span>
             <span v-for="(v, idx) in (answer(q.id)?.value?.answers || [])" :key="idx" class="me-2 badge bg-body-tertiary text-body border ge-answer-badge">
-              <span class="ge-markdown-inline" v-html="markdownInline(q.ui_config?.items?.[idx]?.label || idx + 1)" />:
-              <strong><span class="ge-markdown-inline" v-html="markdownInline(optionLabel(q, v))" /></strong>
+              <span class="ge-markdown-inline" v-mathjax v-html="markdownInline(q.ui_config?.items?.[idx]?.label || idx + 1)" />:
+              <strong><span class="ge-markdown-inline" v-mathjax v-html="markdownInline(optionLabel(q, v))" /></strong>
             </span>
           </div>
           <div v-else class="ge-answer-text mt-1">{{ answer(q.id)?.value?.text || '—' }}</div>
@@ -118,6 +118,7 @@
 </template>
 
 <script setup>
+import { vMathjax } from '../../utils/mathjax'
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { io } from 'socket.io-client'

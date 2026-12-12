@@ -2,11 +2,11 @@
   <div>
     <div v-if="question.ui_config?.layout === 'cards'" class="ge-choice-cards">
       <fieldset v-for="(item, i) in items" :key="item.value ?? i" class="ge-choice-card">
-        <legend class="ge-markdown-inline" v-html="markdownInline(item.label)" />
+        <legend class="ge-markdown-inline" v-mathjax v-html="markdownInline(item.label)" />
         <label v-for="option in options" :key="option.value" class="ge-choice-option" :class="cellClass(i, option.value)">
           <input type="radio" :name="`q${question.id}_${i}`" :checked="answers[i] === option.value" :disabled="readonly"
             @change="setAnswer(i, option.value)" />
-          <span class="ge-markdown-inline" v-html="markdownInline(option.label)" />
+          <span class="ge-markdown-inline" v-mathjax v-html="markdownInline(option.label)" />
           <span v-if="hasCorrectAnswer(i) && correct[i] === option.value" class="small fw-semibold"><AppIcon name="check" /> Правильный ответ</span>
           <span v-if="readonly && answers[i] === option.value" class="small">Ваш ответ</span>
         </label>
@@ -15,9 +15,9 @@
     <table v-else class="table table-bordered">
       <thead>
         <tr>
-          <th><span class="ge-markdown-inline" v-html="markdownInline(itemHeader)" /></th>
+          <th><span class="ge-markdown-inline" v-mathjax v-html="markdownInline(itemHeader)" /></th>
           <th v-for="option in options" :key="option.value" class="text-center" style="width:140px">
-            <span class="ge-markdown-inline" v-html="markdownInline(option.label)" />
+            <span class="ge-markdown-inline" v-mathjax v-html="markdownInline(option.label)" />
           </th>
         </tr>
       </thead>
@@ -28,7 +28,7 @@
               <AppIcon :name="answers[i] === correct[i] ? 'circle-check' : 'circle-xmark'" :class="answers[i] === correct[i] ? 'text-success' : 'text-danger'" class="me-1" />
               <span class="visually-hidden">{{ answers[i] === correct[i] ? 'Ответ верный.' : 'Ответ неверный.' }}</span>
             </span>
-            <span class="ge-markdown-inline" v-html="markdownInline(item.label)" />
+            <span class="ge-markdown-inline" v-mathjax v-html="markdownInline(item.label)" />
           </td>
           <td
             v-for="option in options"
@@ -57,6 +57,7 @@
 </template>
 
 <script setup>
+import { vMathjax } from '../../utils/mathjax'
 import { computed } from 'vue'
 import CheckResult from '../CheckResult.vue'
 import { renderMarkdown } from '../../utils/markdown'

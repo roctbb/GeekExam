@@ -46,7 +46,7 @@
           <div class="mb-3">
             <label class="form-label" for="test-instructions">Пояснение перед заданиями (необязательно)</label>
             <textarea id="test-instructions" v-model="draft.instructions" class="form-control" rows="8" placeholder="Правила работы, разрешённые инструменты, соглашения (Markdown)" aria-describedby="test-instructions-help"></textarea>
-            <div id="test-instructions-help" class="form-text">Отдельная вкладка «Пояснение» перед первым заданием, общая для всех вариантов. Поддерживает Markdown. Оставьте пустым, чтобы скрыть блок.</div>
+            <div id="test-instructions-help" class="form-text">Отдельная вкладка «Пояснение» перед первым заданием, общая для всех вариантов. Поддерживает Markdown и формулы LaTeX: $x^2$, $$\frac{a}{b}$$. Оставьте пустым, чтобы скрыть блок.</div>
             <details v-if="draft.instructions.trim()" class="mt-2">
               <summary>Предпросмотр пояснения</summary>
               <MarkdownBody class="mt-3" :source="draft.instructions" />

@@ -589,3 +589,7 @@ textarea.ge-code-editor:focus { border-color: var(--ge-primary); box-shadow: 0 0
   .ge-fade-in, .ge-timer.danger { animation: none; }
   .btn, .ge-user-menu-item, .ge-progress-bar { transition: none; }
 }
+
+/* Formula output keeps wide equations scrollable on small screens. */
+.ge-math-block, .ge-math[data-math-display="true"] { display: block; max-width: 100%; overflow-x: auto; }
+.ge-math mjx-container { max-width: 100%; }

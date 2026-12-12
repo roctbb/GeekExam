@@ -19,6 +19,7 @@ instance/
 # Node
 node_modules/
 frontend/dist/
+frontend/public/assets/mathjax-*/
 frontend/test-results/
 frontend/playwright-report/
 

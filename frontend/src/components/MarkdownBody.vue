@@ -4,12 +4,13 @@
     ref="root"
     class="ge-markdown"
     :class="{ 'ge-markdown-compact': compact }"
-    v-html="rendered"
+    v-mathjax v-html="rendered"
     @click="copyBlock"
   />
 </template>
 
 <script setup>
+import { vMathjax } from '../utils/mathjax'
 import { computed, ref, watch, onMounted } from 'vue'
 import { renderMarkdown } from '../utils/markdown'
 

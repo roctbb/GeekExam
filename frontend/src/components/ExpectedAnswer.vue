@@ -4,9 +4,9 @@
     <div v-if="rows.length">
       <div v-for="(row, index) in rows" :key="index" class="mt-1">
         <template v-if="rows.length > 1">
-          <span class="ge-markdown-inline" v-html="markdownInline(row.label)" />:
+          <span class="ge-markdown-inline" v-mathjax v-html="markdownInline(row.label)" />:
         </template>
-        <strong v-if="row.markdown" class="ge-markdown-inline" v-html="markdownInline(row.value)" />
+        <strong v-if="row.markdown" class="ge-markdown-inline" v-mathjax v-html="markdownInline(row.value)" />
         <span v-else class="ge-answer-text">{{ displayValue(row.value) }}</span>
       </div>
     </div>
@@ -16,6 +16,7 @@
 </template>
 
 <script setup>
+import { vMathjax } from '../utils/mathjax'
 import { computed } from 'vue'
 import MarkdownBody from './MarkdownBody.vue'
 import { renderMarkdown } from '../utils/markdown'

@@ -15,7 +15,7 @@
               <AppIcon :name="answers[i] === correct[i] ? 'circle-check' : 'circle-xmark'" :class="answers[i] === correct[i] ? 'text-success' : 'text-danger'" class="me-1" />
               <span class="visually-hidden">{{ answers[i] === correct[i] ? 'Ответ верный.' : 'Ответ неверный.' }}</span>
             </span>
-            <span class="ge-markdown-inline" v-html="markdownInline(stmt)" />
+            <span class="ge-markdown-inline" v-mathjax v-html="markdownInline(stmt)" />
           </td>
           <td
             class="text-center"
@@ -47,6 +47,7 @@
 </template>
 
 <script setup>
+import { vMathjax } from '../../utils/mathjax'
 import { computed } from 'vue'
 import CheckResult from '../CheckResult.vue'
 import { renderMarkdown } from '../../utils/markdown'
