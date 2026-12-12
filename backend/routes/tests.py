@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer, joinedload, selectinload
 from models import db, Test, TestGroup, Variant, Question, Attempt
 from auth import teacher_required, current_user_id
-from validation import validate_test_payload
+from validation import validate_test_payload, validate_test_instructions
 from attempt_lifecycle import release_restrictions, restriction_ids, mark_locked_attempt_finished, publish_attempt_finished
 from question_results import common_wrong_answers, question_results, question_review_details
 
@@ -100,7 +100,7 @@ def _sync_source_params(test):
         payload = None
     if not isinstance(payload, dict) or not payload:
         payload = _current_test_payload(test)
-    payload.update(title=test.title, description=test.description, time_limit=test.time_limit)
+    payload.update(title=test.title, description=test.description, instructions=test.instructions, time_limit=test.time_limit)
     test.source_json = json.dumps(payload, ensure_ascii=False)
 
 
@@ -115,6 +115,7 @@ def _parse_and_create_test(data, test=None):
 
     test.title = data['title']
     test.description = data.get('description')
+    test.instructions = validate_test_instructions(data.get('instructions'))
     test.time_limit = data.get('time_limit')
     test.source_json = json.dumps(data, ensure_ascii=False)
 
@@ -196,6 +197,7 @@ def _update_existing_test_payload(data, test):
 
     test.title = data['title']
     test.description = data.get('description')
+    test.instructions = validate_test_instructions(data.get('instructions'))
     test.time_limit = data.get('time_limit')
     test.source_json = json.dumps(data, ensure_ascii=False)
 
@@ -206,6 +208,7 @@ def _current_test_payload(test):
     return {
         'title': test.title,
         'description': test.description,
+        'instructions': test.instructions,
         'time_limit': test.time_limit,
         'variants': [
             {
@@ -234,6 +237,7 @@ def _test_to_dict(test, include_variants=False, counts=None):
         'id': test.id,
         'title': test.title,
         'description': test.description,
+        'instructions': test.instructions,
         'code': test.code,
         'time_limit': test.time_limit,
         'is_active': test.is_active,
@@ -399,7 +403,13 @@ def update_test_params(test_id):
         if type(time_limit) is not int or time_limit <= 0:
             return jsonify({'error': 'Лимит времени должен быть положительным целым числом'}), 422
 
+    try:
+        instructions = validate_test_instructions(data.get('instructions', test.instructions))
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 422
+
     test.title = title
+    test.instructions = instructions
     test.description = data.get('description')
     test.time_limit = time_limit
 

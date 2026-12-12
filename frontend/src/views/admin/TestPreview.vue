@@ -19,7 +19,9 @@
     </div>
 
     <div class="ge-question-tabs">
-      <div
+      <button v-if="hasInstructions" type="button" class="ge-tab ge-tab-label" :class="{ active: activeTab === -1 }"
+        :aria-current="activeTab === -1 ? 'step' : undefined" @click="activeTab = -1">Пояснение</button>
+      <button type="button"
         v-for="(q, i) in currentVariant.questions"
         :key="q.id"
         class="ge-tab"
@@ -27,8 +29,10 @@
         @click="activeTab = i"
       >
         {{ i + 1 }}
-      </div>
+      </button>
     </div>
+
+    <TestInstructions v-if="hasInstructions && activeTab === -1" :source="test.instructions" @continue="activeTab = 0" />
 
     <div v-if="currentQuestion" class="card mb-3">
       <div class="card-header d-flex justify-content-between align-items-center">
@@ -53,7 +57,7 @@
             :model-value="answers[currentQuestion.id]" @update:modelValue="onAnswerUpdate" />
         </div>
         <div class="d-flex justify-content-between mt-3">
-          <button class="btn btn-outline-secondary btn-sm" :disabled="activeTab === 0" @click="activeTab--"><AppIcon name="arrow-left" />Назад</button>
+          <button class="btn btn-outline-secondary btn-sm" :disabled="activeTab === 0 && !hasInstructions" @click="activeTab--"><AppIcon name="arrow-left" />Назад</button>
           <button class="btn btn-outline-secondary btn-sm" :disabled="activeTab === currentVariant.questions.length - 1" @click="activeTab++">Далее<AppIcon name="arrow-right" class="ge-icon-trailing" /></button>
         </div>
       </div>
@@ -68,6 +72,7 @@ import { useRoute } from 'vue-router'
 import api from '../../api'
 import { isQuestionAnswered } from '../../utils/answers'
 import MarkdownBody from '../../components/MarkdownBody.vue'
+import TestInstructions from '../../components/TestInstructions.vue'
 import SubmissionAnswer from '../../components/SubmissionAnswer.vue'
 import QuestionLayout from '../../components/QuestionLayout.vue'
 import IntermediateCheckButton from '../../components/IntermediateCheckButton.vue'
@@ -95,6 +100,7 @@ const activeVariant = ref(0)
 const activeTab = ref(0)
 const answers = reactive({})
 
+const hasInstructions = computed(() => Boolean(test.value?.instructions?.trim()))
 const currentVariant = computed(() => test.value?.variants?.[activeVariant.value] || null)
 const currentQuestion = computed(() => currentVariant.value?.questions?.[activeTab.value] || null)
 const usesSubmission=q=>!!q && ['ai','docker','tests_then_ai','manual'].includes(q.check_type)
@@ -111,11 +117,12 @@ const progressPct = computed(() => {
   return Math.round((answered / questions.length) * 100)
 })
 
-watch(activeVariant, () => { activeTab.value = 0 })
+watch(activeVariant, () => { activeTab.value = hasInstructions.value ? -1 : 0 })
 
 onMounted(async () => {
   const { data } = await api.getTest(route.params.id)
   test.value = data
+  activeTab.value = hasInstructions.value ? -1 : 0
 })
 
 function questionComponent(type) {

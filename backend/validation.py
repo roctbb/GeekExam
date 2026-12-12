@@ -53,10 +53,17 @@ def validate_answer(value, question):
             raise ValueError('Неверный формат дополнительных полей матрицы')
 
 
+def validate_test_instructions(value):
+    if value is not None and not isinstance(value, str):
+        raise ValueError('Пояснение к работе должно быть текстом')
+    return value if value and value.strip() else None
+
+
 def validate_test_payload(data):
     if not isinstance(data, dict):
         raise ValueError('JSON должен содержать объект теста')
     title = data.get('title')
+    validate_test_instructions(data.get('instructions'))
     if not isinstance(title, str) or not title.strip() or len(title) > 255:
         raise ValueError('Название теста должно содержать от 1 до 255 символов')
     time_limit = data.get('time_limit')

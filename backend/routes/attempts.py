@@ -205,6 +205,7 @@ def _attempt_detail(attempt, include_check_config=False):
         'id': attempt.id,
         'test_id': attempt.test_id,
         'test_title': attempt.test.title,
+        'instructions': attempt.test.instructions,
         'user_name': attempt.user.name,
         'variant_id': attempt.variant_id,
         'strict_mode': bool(config and config.strict_mode),

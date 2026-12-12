@@ -248,6 +248,7 @@ small, .small, .form-text { font-size: var(--ge-font-meta); }
   border-radius: var(--ge-radius-control); font-weight: 500; font-size: var(--ge-font-ui); cursor: pointer;
   border: 1px solid var(--ge-control-border); background: var(--ge-surface); transition: .15s; color: var(--ge-text);
 }
+.ge-tab.ge-tab-label { width: auto; padding-inline: var(--ge-space-3); }
 .ge-tab:hover { border-color: var(--ge-primary-light); }
 .ge-tab.answered { border-color: var(--ge-primary-light); color: var(--ge-primary); background: rgba(99,102,241,.06); }
 .ge-tab.correct { border-color: var(--ge-success); color: var(--ge-success); background: rgba(16,185,129,.06); }

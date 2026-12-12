@@ -64,12 +64,16 @@
     </template>
     <!-- Question tabs -->
     <div class="ge-question-tabs">
+      <button v-if="hasInstructions" type="button" class="ge-tab ge-tab-label" :class="{ active: activeTab === -1 }"
+        :aria-current="activeTab === -1 ? 'step' : undefined" :disabled="uploading" @click="activeTab = -1">Пояснение</button>
       <button v-for="(q, i) in store.attempt.questions" type="button" :aria-label="`Вопрос ${i + 1}`" :aria-current="activeTab === i ? 'step' : undefined" :key="q.id" :disabled="uploading"
         class="ge-tab" :class="[activeTab === i ? 'active' : '', tabClass(q)]"
         @click="activeTab = i">
         {{ i + 1 }}
       </button>
     </div>
+
+    <TestInstructions v-if="hasInstructions && activeTab === -1" :source="store.attempt.instructions" :disabled="uploading" @continue="activeTab = 0" />
 
     <!-- Active question -->
     <div v-if="currentQuestion" class="card mb-3">
@@ -109,7 +113,7 @@
           <template v-if="currentQuestion.allow_intermediate_check" #hint>Зачтётся лучший результат. Неизменённый ответ при сдаче теста не перепроверяется.</template>
         </ExecutionResult>
         <div class="d-flex justify-content-between mt-3">
-          <button class="btn btn-outline-secondary btn-sm" :disabled="uploading || activeTab === 0" @click="activeTab--"><AppIcon name="arrow-left" />Назад</button>
+          <button class="btn btn-outline-secondary btn-sm" :disabled="uploading || (activeTab === 0 && !hasInstructions)" @click="activeTab--"><AppIcon name="arrow-left" />Назад</button>
           <button class="btn btn-outline-secondary btn-sm" :disabled="uploading || activeTab === store.attempt.questions.length - 1" @click="activeTab++">Далее<AppIcon name="arrow-right" class="ge-icon-trailing" /></button>
         </div>
       </div>
@@ -129,7 +133,7 @@
 </template>
 
 <script setup>
-import { ref, computed, provide, onMounted, onUnmounted } from 'vue'
+import { ref, computed, provide, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { io } from 'socket.io-client'
 import { useAttemptStore } from '../stores/attempt'
@@ -152,6 +156,7 @@ import ExecutionResult from '../components/ExecutionResult.vue'
 import QuestionLayout from '../components/QuestionLayout.vue'
 import ResetTemplateButton from '../components/ResetTemplateButton.vue'
 import MarkdownBody from '../components/MarkdownBody.vue'
+import TestInstructions from '../components/TestInstructions.vue'
 import TextInputQuestion from '../components/questions/TextInputQuestion.vue'
 import CodeInputQuestion from '../components/questions/CodeInputQuestion.vue'
 import TrueFalseTableQuestion from '../components/questions/TrueFalseTableQuestion.vue'
@@ -171,6 +176,11 @@ provide('strictAttempt', computed(() => Boolean(store.attempt?.strict_mode && !s
 const deviceProofState = ref('idle')
 let deviceBinder
 const activeTab = ref(0)
+const hasInstructions = computed(() => Boolean(store.attempt?.instructions?.trim()))
+watch(hasInstructions, (present, previous) => {
+  if (present && !previous) activeTab.value = -1
+  else if (!present && activeTab.value === -1) activeTab.value = 0
+}, { immediate: true })
 const timeLeft = ref(null)
 const finishing = ref(false)
 const uploading = ref(false)

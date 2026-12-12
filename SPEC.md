@@ -70,6 +70,7 @@ tests
 ├── id              (PK, Integer, autoincrement)
 ├── title           (String, название теста)
 ├── description     (Text, описание, Markdown)
+├── instructions    (Text, nullable — общее пояснение перед заданиями, Markdown)
 ├── code            (String, unique, nullable — код доступа к тесту, например "ABC123")
 ├── time_limit      (Integer, nullable — ограничение по времени в минутах, null = без лимита)
 ├── is_active       (Boolean, default=false — запущен ли тест)
@@ -410,7 +411,7 @@ POST {callback_url}  (от GeekPasteV2 → GeekExam)
 | POST | `/api/tests` | Создать тест (загрузка JSON) |
 | GET | `/api/tests/:id` | Детали теста |
 | PUT | `/api/tests/:id` | Обновить тест (перезагрузка JSON) |
-| PUT | `/api/tests/:id/params` | Обновить параметры теста (title, description, time_limit) |
+| PUT | `/api/tests/:id/params` | Обновить параметры теста (title, description, instructions, time_limit) |
 | DELETE | `/api/tests/:id` | Удалить тест |
 | POST | `/api/tests/:id/activate` | Запустить тест (is_active=true) |
 | POST | `/api/tests/:id/deactivate` | Остановить тест |
@@ -451,7 +452,7 @@ POST {callback_url}  (от GeekPasteV2 → GeekExam)
 
 #### Ученик:
 - **Ввод кода теста** (`/join`) — поле для ввода кода, кнопка "Войти"
-- **Прохождение теста** (`/attempt/:id`) — табы с вопросами, таймер (если есть time_limit), кнопка "Завершить тест"
+- **Прохождение теста** (`/attempt/:id`) — необязательная начальная вкладка «Пояснение» из `instructions`, табы с вопросами, таймер (если есть time_limit), кнопка "Завершить тест"
 - **Мои результаты** (`/my-results`) — список пройденных тестов
 - **Детали результата** (`/my-results/:id`) — баллы по каждому вопросу, комментарии проверки. Если проверка не завершена — сообщение "Идёт проверка..."
 

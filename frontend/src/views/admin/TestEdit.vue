@@ -43,6 +43,16 @@
             <textarea id="test-description" v-model="draft.description" class="form-control" rows="4" placeholder="Описание (Markdown)"></textarea>
           </div>
 
+          <div class="mb-3">
+            <label class="form-label" for="test-instructions">Пояснение перед заданиями (необязательно)</label>
+            <textarea id="test-instructions" v-model="draft.instructions" class="form-control" rows="8" placeholder="Правила работы, разрешённые инструменты, соглашения (Markdown)" aria-describedby="test-instructions-help"></textarea>
+            <div id="test-instructions-help" class="form-text">Отдельная вкладка «Пояснение» перед первым заданием, общая для всех вариантов. Поддерживает Markdown. Оставьте пустым, чтобы скрыть блок.</div>
+            <details v-if="draft.instructions.trim()" class="mt-2">
+              <summary>Предпросмотр пояснения</summary>
+              <MarkdownBody class="mt-3" :source="draft.instructions" />
+            </details>
+          </div>
+
           <div class="mb-0">
             <label class="form-label" for="test-time-limit">Лимит времени (мин), пусто = без лимита</label>
             <input
@@ -164,6 +174,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import api from '../../api'
 import QuestionConfigEditor from '../../components/QuestionConfigEditor.vue'
+import MarkdownBody from '../../components/MarkdownBody.vue'
 import { useAuthStore } from '../../stores/auth'
 import { createDraftStorage } from '../../utils/drafts'
 
@@ -193,19 +204,20 @@ const checkTypeLabels = { exact: 'Сравнение с эталоном', check
 const draft = reactive({
   title: '',
   description: '',
+  instructions: '',
   variants: [],
 })
 
 function captureDraft() {
   return {
-    title: draft.title, description: draft.description, timeLimitInput: timeLimitInput.value,
+    title: draft.title, description: draft.description, instructions: draft.instructions, timeLimitInput: timeLimitInput.value,
     variants: draft.variants.map(({ localId, questions, ...variant }) => ({
       ...variant, questions: questions.map(({ localId, ...question }) => ({ ...question })),
     })),
   }
 }
 function paramsSnapshot(value) {
-  return JSON.stringify({ title: value.title, description: value.description, timeLimitInput: value.timeLimitInput })
+  return JSON.stringify({ title: value.title, description: value.description, instructions: value.instructions || '', timeLimitInput: value.timeLimitInput })
 }
 const currentParams = computed(() => paramsSnapshot(captureDraft()))
 const currentQuestions = computed(() => JSON.stringify(captureDraft().variants))
@@ -225,6 +237,7 @@ function restoreDraft() {
   const saved = recovery.value
   draft.title = saved.title
   draft.description = saved.description
+  draft.instructions = saved.instructions || ''
   timeLimitInput.value = saved.timeLimitInput
   draft.variants = saved.variants.map(variant => ({ ...variant, localId: nextId(),
     questions: variant.questions.map(question => ({ ...question, localId: nextId() })),
@@ -290,6 +303,7 @@ function makeVariant(variant = {}, index = 0) {
 function setDraftFromPayload(payload) {
   draft.title = payload.title || ''
   draft.description = payload.description || ''
+  draft.instructions = payload.instructions || ''
   timeLimitInput.value = payload.time_limit === null || payload.time_limit === undefined ? '' : String(payload.time_limit)
   savedTimeLimit = payload.time_limit ?? null
 
@@ -359,6 +373,7 @@ function toPayload() {
   return {
     title,
     description: String(draft.description || ''),
+    instructions: String(draft.instructions || ''),
     time_limit,
     variants,
   }
@@ -380,6 +395,7 @@ function toParamsPayload() {
   return {
     title,
     description: String(draft.description || ''),
+    instructions: String(draft.instructions || ''),
     time_limit,
   }
 }
@@ -511,6 +527,7 @@ function buildFallbackPayload(test) {
   return {
     title: test.title,
     description: test.description,
+    instructions: test.instructions,
     time_limit: test.time_limit,
     variants: (test.variants || []).map((variant, index) => ({
       id: variant.id,
