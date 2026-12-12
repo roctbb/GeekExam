@@ -30,14 +30,14 @@
           <label v-if="!readonly" class="d-block">Добавить файлы<input class="form-control mt-1" type="file" multiple :accept="config.allowed_extensions?.map(ext=>'.'+ext).join(',')" @change="upload" /></label>
           <p v-if="!readonly" class="form-text">До {{ config.max_files || 100 }} файлов, суммарно до {{ Math.round((config.max_total_bytes || 52428800)/1048576) }} МБ. ZIP, код, Excel и изображения — в зависимости от задания.</p>
           <ul class="list-unstyled mb-0"><li v-for="file in selectedFiles" :key="file.upload_id" class="d-flex gap-2 align-items-center flex-wrap my-2">
-            <span v-if="preview">{{ file.path }}</span><AttemptDownload v-else :url="`/api/answers/${answerId}/files/${file.upload_id}`" :filename="file.path || uploads[file.upload_id]?.path">{{ file.path || uploads[file.upload_id]?.path || 'Файл решения' }}</AttemptDownload>
+            <AttemptDownload :url="preview ? `/api/preview/files/${file.upload_id}` : `/api/answers/${answerId}/files/${file.upload_id}`" :filename="file.path || uploads[file.upload_id]?.path">{{ file.path || uploads[file.upload_id]?.path || 'Файл решения' }}</AttemptDownload>
             <IconAction v-if="!readonly" icon="close" :label="file.path ? `Убрать файл ${file.path}` : 'Убрать файл'" @click="removeUpload(file.upload_id)" />
           </li></ul>
         </div>
       </template>
     </fieldset>
     <div v-if="uploading" role="status" class="small text-muted mt-2">Загружаем файлы… Дождитесь завершения перед отправкой.</div>
-    <p v-if="preview" class="form-text">Предпросмотр: выбранные файлы и ответы не отправляются на сервер.</p>
+    <p v-if="preview" class="form-text">Пробная проверка преподавателя. Файлы и ответы не входят в результаты учеников.</p>
     <CheckResult v-if="checkResult" :result="checkResult" :max-points="question.max_points" />
   </div>
 </template>
@@ -70,12 +70,11 @@ function removeUpload(id){patch({files:(value.value.files || []).filter(file=>fi
 function addEditor(){patch({files:[...(value.value.files || []),{path:`file${editorFiles.value.length+1}.${language.value==='cpp'?'cpp':'py'}`,content:''}]})}
 async function upload(event){
   const files=[...event.target.files];event.target.value='';if(!files.length || uploading.value)return
-  if(props.preview){patch({files:[...(value.value.files || []),...files.map(file=>({upload_id:crypto.randomUUID(),path:file.name}))]});return}
   if(files.some(file=>file.size>(config.value.max_file_bytes || 52428800))){error.value='Файл превышает допустимый размер';return}
   uploading.value=true;emit('uploading',true);error.value=''
   const added=[]
   try{
-    for(const file of files){const {data}=await api.uploadAnswerFile(props.answerId,file);added.push({upload_id:data.id,path:data.path});uploads.value[data.id]=data}
+    for(const file of files){const {data}=await (props.preview ? api.uploadPreviewFile(file) : api.uploadAnswerFile(props.answerId,file));added.push({upload_id:data.id,path:data.path});uploads.value[data.id]=data}
   }catch(e){error.value=e.response?.data?.error || 'Не удалось загрузить часть файлов. Уже загруженные добавлены в ответ.'}
   finally{
     uploading.value=false;emit('uploading',false)
@@ -83,8 +82,7 @@ async function upload(event){
   }
 }
 onMounted(async()=>{
-  if(props.preview)return
-  try{if(props.answerId){const {data}=await api.answerFiles(props.answerId);if(!disposed)uploads.value=Object.fromEntries(data.items.map(file=>[file.id,file]))}
+  try{if(props.answerId || props.preview){const {data}=await (props.preview ? api.previewFiles() : api.answerFiles(props.answerId));if(!disposed)uploads.value=Object.fromEntries(data.items.map(file=>[file.id,file]))}
     if(props.question.files_url){const {data}=await api.taskFiles(props.question.files_url);if(!disposed)materials.value=data.items}
   }catch{if(!disposed)error.value='Не удалось загрузить список материалов и файлов. Обновите страницу.'}
 })

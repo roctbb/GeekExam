@@ -20,7 +20,7 @@ class AttemptReferenceAccessTests(unittest.TestCase):
         self.attempt = SimpleNamespace(
             id=1, user_id=10, test_id=31, variant_id=76,
             user=SimpleNamespace(name='Ученик'),
-            test=SimpleNamespace(title='Тест', time_limit=None, attempts_paused=False),
+            test=SimpleNamespace(instructions=None, title='Тест', time_limit=None, attempts_paused=False),
             variant=SimpleNamespace(questions=[question]), answers=[],
             started_at=None, finished_at=None, is_checked=False,
             total_points=None, max_points=2,

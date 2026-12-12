@@ -30,7 +30,7 @@ def task_files(question_id, attempt):
             for f in ExecutionTaskFile.for_attempt(question_id, attempt).order_by(ExecutionTaskFile.id)]
 
 
-def make_snapshot(run_id, submission_id, answer, question, attempt):
+def make_snapshot(run_id, submission_id, answer, question, attempt, *, preview_user_id=None):
     from executor_validation import validate_executor_config, default_language
     validate_executor_config(dict(check_type=question.check_type, check_config=question.check_config, type=question.type, ui_config=question.ui_config, max_points=question.max_points))
     cfg = deepcopy(question.check_config or {})
@@ -60,7 +60,9 @@ def make_snapshot(run_id, submission_id, answer, question, attempt):
             files.append(dict(name=safe_path(name), artifact=transport.inline(source)))
         for file in value.get('files', []):
             if 'upload_id' in file:
-                uploaded = ExecutionUpload.query.filter_by(id=file['upload_id'], answer_id=answer.id).first()
+                uploads = ExecutionUpload.query.filter_by(id=file['upload_id'])
+                uploads = uploads.filter_by(preview_user_id=preview_user_id, answer_id=None) if preview_user_id else uploads.filter_by(answer_id=answer.id)
+                uploaded = uploads.first()
                 if not uploaded: raise ValueError('File does not belong to this answer')
                 files.append(dict(name=safe_path(file.get('path', uploaded.name)), artifact=uploaded.artifact))
             else:
@@ -187,14 +189,15 @@ def submit(answer_id, checked_value, check_config, question_body, check_type, ma
 
 def publish_created(run_id):
     run = db.session.get(ExecutionRun, run_id)
-    answer = db.session.get(Answer, run.answer_id)
-    attempt = answer.attempt
     try:
-        from socket_events import publish_attempt_change
-        publish_attempt_change(attempt)
-        from realtime import socketio
-        socketio.emit('execution_created', dict(answer_id=answer.id, question_id=answer.question_id,
-            execution_id=run.id, subscription=transport.subscription(run.id, attempt.user_id)), room=f'attempt_{attempt.id}')
+        if run.answer_id is not None:
+            answer = db.session.get(Answer, run.answer_id)
+            attempt = answer.attempt
+            from socket_events import publish_attempt_change
+            publish_attempt_change(attempt)
+            from realtime import socketio
+            socketio.emit('execution_created', dict(answer_id=answer.id, question_id=answer.question_id,
+                execution_id=run.id, subscription=transport.subscription(run.id, attempt.user_id)), room=f'attempt_{attempt.id}')
     except Exception:
         from flask import current_app
         current_app.logger.warning('execution_created_event_deferred execution_id=%s', run.id)
@@ -318,7 +321,7 @@ def public_comment(result, snapshot):
 def accept_result(run_id, value, digest):
     initial = db.session.get(ExecutionRun, run_id)
     if not initial: abort(404)
-    answer, attempt = lock_answer(initial.answer_id)
+    answer, attempt = lock_answer(initial.answer_id) if initial.answer_id is not None else (None, None)
     run = ExecutionRun.query.filter_by(id=run_id).populate_existing().with_for_update().one()
     if run.result_hash:
         if run.result_hash != digest: abort(409, 'Result is immutable')
@@ -410,8 +413,16 @@ def execution_outcome(state, result_state=None, points=None):
 
 def run_view(run, user_id, teacher=False):
     value = dict(execution_id=run.id, state=run.state, progress=run.progress, sequence=run.sequence,
-                 applied=run.applied, subscription=transport.subscription(run.id, user_id))
+                 applied=run.applied, subscription=None if run.snapshot.get('local_check') else transport.subscription(run.id, user_id))
     result = run.result or {}
+    if run.preview_user_id and run.result:
+        cfg = run.snapshot['grading']
+        maximum = run.snapshot['task']['points']
+        failed = run.state == 'error' or (run.snapshot['task']['check_type'] == 'tests' and any(
+            test.get('verdict') == 'compilation_error' for test in result.get('report', {}).get('tests', [])))
+        value['check_result'] = dict(check_state='error' if failed else 'checked',
+            points=round_points(cfg['max_points'] * result['points'] / maximum if maximum else 0, cfg),
+            check_comment=public_comment(result, run.snapshot))
     value['created_at'] = run.created_at.isoformat() + 'Z'
     value['outcome'] = execution_outcome(run.state, result.get('state'), result.get('points'))
     if run.snapshot['task']['check_type'] in ('tests', 'tests_then_ai'):

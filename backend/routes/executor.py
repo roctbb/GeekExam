@@ -116,6 +116,78 @@ def owned_answer(answer_id):
     return answer
 
 
+def owned_execution(run):
+    if run.preview_user_id is not None:
+        if current_role() not in ('teacher', 'admin') or run.preview_user_id != current_user_id():
+            abort(403)
+    else:
+        owned_answer(run.answer_id)
+    return run
+
+
+@executor_bp.post('/api/questions/<int:question_id>/preview-check')
+@teacher_required
+def preview_check(question_id):
+    from answer_limits import REQUEST_LIMIT
+    from validation import validate_answer
+    from routes.answers import _strip_nul_chars
+    raw = request.stream.read(REQUEST_LIMIT + 1)
+    if len(raw) > REQUEST_LIMIT: return jsonify(error='Ответ слишком большой'), 413
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict) or 'value' not in data: raise ValueError('Укажите ответ для проверки')
+        lock_current_question(question_id)
+        question = db.get_or_404(Question, question_id)
+        if question.check_type == 'manual': return jsonify(error='Это задание проверяется вручную'), 422
+        validate_answer(data['value'], question)
+        value = _strip_nul_chars(data['value'])
+        if ExecutionRun.query.filter_by(preview_user_id=current_user_id(), finished_at=None).count() >= 5:
+            return jsonify(error='Дождитесь завершения предыдущих пробных проверок'), 429
+        from preview_checks import submit
+        run = submit(question, value, current_user_id())
+        return jsonify(execution_id=run.id), 202
+    except (ValueError, KeyError, TypeError) as error:
+        db.session.rollback()
+        return jsonify(error=str(error)), 422
+
+
+@executor_bp.route('/api/preview/files', methods=['GET', 'POST'])
+@teacher_required
+def preview_files():
+    query = ExecutionUpload.query.filter_by(preview_user_id=current_user_id(), answer_id=None)
+    if request.method == 'POST':
+        if request.content_length and request.content_length > 53 * 1024 * 1024: abort(413)
+        file = request.files.get('file')
+        if not file: abort(422)
+        if query.filter(ExecutionUpload.created_at >= datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)).count() >= 200:
+            return jsonify(error='Превышен дневной лимит файлов предпросмотра'), 429
+        try:
+            name = service.safe_path(request.form.get('path') or file.filename)
+            artifact = transport.store(file.read(transport.MAX_FILE + 1))
+        except ValueError as error: return jsonify(error=str(error)), 422
+        row = ExecutionUpload(id=str(uuid.uuid4()), preview_user_id=current_user_id(), name=name, artifact=artifact)
+        db.session.add(row); db.session.commit()
+        return jsonify(id=row.id, path=row.name, bytes=artifact['bytes']), 201
+    return jsonify(items=[dict(id=row.id, path=row.name, bytes=row.artifact['bytes']) for row in query.order_by(ExecutionUpload.created_at)])
+
+
+@executor_bp.get('/api/preview/files/<file_id>')
+@teacher_required
+def preview_file(file_id):
+    row = ExecutionUpload.query.filter_by(id=file_id, preview_user_id=current_user_id(), answer_id=None).first_or_404()
+    return send_file(transport.artifact_path(row.artifact['blob_id']), as_attachment=True,
+                     download_name=row.name.rsplit('/', 1)[-1], mimetype='application/octet-stream')
+
+
+@executor_bp.get('/api/preview/questions/<int:question_id>/files')
+@teacher_required
+def preview_task_files(question_id):
+    db.get_or_404(Question, question_id)
+    rows = ExecutionTaskFile.query.filter_by(question_id=question_id, deleted_at=None, is_public=True).all()
+    return jsonify(items=[dict(id=row.id, path=row.name, kind=row.kind, read_only=row.read_only,
+        bytes=row.artifact['bytes'], download_url=f'/api/questions/{question_id}/files/{row.id}') for row in rows])
+
+
 @executor_bp.get('/api/answers/<int:answer_id>/execution')
 @api_login_required
 def latest_execution(answer_id):
@@ -147,7 +219,7 @@ def execution_history(answer_id):
 @api_login_required
 def inspect_execution(execution_id):
     run = db.get_or_404(ExecutionRun, execution_id)
-    owned_answer(run.answer_id)
+    owned_execution(run)
     return jsonify(service.run_view(run, current_user_id(), current_role() in ('teacher', 'admin')))
 
 
@@ -155,7 +227,7 @@ def inspect_execution(execution_id):
 @api_login_required
 def result_artifact(execution_id, digest):
     run = db.get_or_404(ExecutionRun, execution_id)
-    owned_answer(run.answer_id)
+    owned_execution(run)
     allowed = set(transport.artifact_ids(run.snapshot['files']))
     allowed.update(transport.artifact_ids((run.snapshot.get('repository') or {}).get('archive')))
     if current_role() in ('teacher', 'admin'):

@@ -16,6 +16,10 @@ def dispatch_execution(self, execution_id):
             return
         run.lease_until = now + timedelta(minutes=5)
         db.session.commit()
+        if run.snapshot.get('local_check'):
+            from preview_checks import check_local_run
+            check_local_run(run.id)
+            return
         try:
             if run.snapshot.get('repository'):
                 from executor_repositories import capture

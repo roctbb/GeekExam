@@ -107,6 +107,9 @@ export default {
   getWrongAnswers: (testId, questionId, signal) => api.get(`/tests/${testId}/questions/${questionId}/wrong-answers`, {
     signal, params: { include_skipped: 0 },
   }),
+  previewCheck: (id, value) => api.post(`/questions/${id}/preview-check`, { value }),
+  previewFiles: () => api.get('/preview/files'),
+  uploadPreviewFile: file => {const data=new FormData();data.append('file',file);return api.post('/preview/files',data,{timeout:120000})},
   // Attempts
   joinTest: (code, proof = {}) => api.post('/join', { code, ...proof }),
   getAttempt: (id, revision) => api.get(`/attempts/${id}`, {

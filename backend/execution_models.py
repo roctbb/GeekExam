@@ -7,7 +7,9 @@ class ExecutionRun(db.Model):
     __tablename__ = 'execution_runs'
     id = db.Column(db.String(36), primary_key=True)
     submission_id = db.Column(db.String(36), nullable=False)
-    answer_id = db.Column(db.Integer, db.ForeignKey('answers.id', ondelete='CASCADE'), nullable=False, index=True)
+    answer_id = db.Column(db.Integer, db.ForeignKey('answers.id', ondelete='CASCADE'), nullable=True, index=True)
+    preview_user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=True, index=True)
+    __table_args__ = (db.CheckConstraint('(answer_id IS NULL) != (preview_user_id IS NULL)', name='ck_execution_run_owner'),)
     fingerprint = db.Column(db.String(64), nullable=False)
     snapshot = db.deferred(db.Column(db.JSON, nullable=False))
     result = db.deferred(db.Column(db.JSON, nullable=True))
@@ -27,7 +29,9 @@ class ExecutionRun(db.Model):
 class ExecutionUpload(db.Model):
     __tablename__ = 'execution_uploads'
     id = db.Column(db.String(36), primary_key=True)
-    answer_id = db.Column(db.Integer, db.ForeignKey('answers.id', ondelete='CASCADE'), nullable=False, index=True)
+    answer_id = db.Column(db.Integer, db.ForeignKey('answers.id', ondelete='CASCADE'), nullable=True, index=True)
+    preview_user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=True, index=True)
+    __table_args__ = (db.CheckConstraint('(answer_id IS NULL) != (preview_user_id IS NULL)', name='ck_execution_upload_owner'),)
     name = db.Column(db.String(240), nullable=False)
     artifact = db.Column(db.JSON, nullable=False)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)

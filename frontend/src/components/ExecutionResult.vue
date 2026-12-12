@@ -7,10 +7,10 @@
       </div>
       <p v-if="$slots.hint" class="execution-hint"><slot name="hint" /></p>
       <div v-if="error" class="alert alert-warning mt-2" role="status">{{ error }} <button type="button" class="btn btn-sm btn-outline-secondary" @click="load">Обновить</button></div>
-      <div v-if="presentation.progress || (presentation.showResult && result) || pipeline.length" class="execution-feedback">
-      <div v-if="presentation.progress || (presentation.showResult && result)" class="execution-status">
+      <div v-if="presentation.progress || (presentation.showResult && displayResult) || pipeline.length" class="execution-feedback">
+      <div v-if="presentation.progress || (presentation.showResult && displayResult)" class="execution-status">
         <ExecutionProgress v-if="presentation.progress" :progress="presentation.progress" />
-        <CheckResult v-else :result="result" :max-points="maxPoints" :compact="!!run" />
+        <CheckResult v-else :result="displayResult" :max-points="maxPoints" :compact="!!run && !run.check_result" />
       </div>
       <nav v-if="pipeline.length" class="execution-pipeline" aria-label="История проверок">
         <span class="pipeline-label">Запуски</span>
@@ -45,7 +45,8 @@ const run=ref(null),progress=ref(null),error=ref(''),history=ref([]),selectedId=
 const historyLoading=ref(false),historyError=ref(''),hasMore=ref(false)
 const detail=ref(null),detailProgress=ref(null),reportLoading=ref(false),reportError=ref('')
 const publicFixtures=ref([]),reportTab=ref('public')
-const presentation=computed(()=>executionPresentation({run:run.value,progress:progress.value,result:props.result,
+const displayResult=computed(()=>props.result || run.value?.check_result)
+const presentation=computed(()=>executionPresentation({run:run.value,progress:progress.value,result:displayResult.value,
   checkState:props.checkState,requestPending:props.requestPending,dialogOpen:!!selectedId.value}))
 const publicMode=computed(()=>!!props.publicTestsUrl || Array.isArray(run.value?.public_tests) || !!run.value?.report?.tests?.length)
 const viewedRun=computed(()=>selectedId.value===run.value?.execution_id?run.value:detail.value)
@@ -73,16 +74,16 @@ async function fetchHistory(reset=true){
   finally{if(ticket===historyGeneration)historyLoading.value=false}
 }
 function load(){
-  if(!props.answerId)return
-  const ticket=++generation,answerId=props.answerId
+  if(!props.answerId && !props.executionId)return
+  const ticket=++generation,answerId=props.answerId,executionId=props.executionId
   stop()
   const active=()=>!disposed && ticket===generation
   const monitor=createExecutionMonitor({
-    fetchSnapshot:async()=>(await api.execution(answerId)).data,subscribe,
+    fetchSnapshot:async()=>(await (answerId ? api.execution(answerId) : api.executionRun(executionId))).data,subscribe,
     snapshot:data=>{if(active())run.value=data},
     progress:event=>{if(active())progress.value=event},
     error:failure=>{if(active())error.value=failure?'Связь с проверкой прервана. Автоматически обновляем статус…':''},
-    terminal:data=>{if(active() && !completed.has(data.execution_id)){completed.add(data.execution_id);fetchHistory(true);emit('updated')}},
+    terminal:data=>{if(active() && !completed.has(data.execution_id)){completed.add(data.execution_id);fetchHistory(true);emit('updated',data)}},
   })
   stop=()=>monitor.stop()
   monitor.start()
