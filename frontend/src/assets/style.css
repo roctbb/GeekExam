@@ -300,6 +300,12 @@ textarea.ge-code-editor:focus { border-color: var(--ge-primary); box-shadow: 0 0
 }
 .ge-markdown > :first-child { margin-top: 0; }
 .ge-markdown > :last-child { margin-bottom: 0; }
+/* Authored HTML may contain fixed dimensions; keep diagrams inside their text column. */
+.ge-markdown img,
+.ge-markdown-inline img {
+  max-width: 100% !important;
+  height: auto !important;
+}
 .ge-markdown p,
 .ge-markdown ul,
 .ge-markdown ol,
