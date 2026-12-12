@@ -5,7 +5,7 @@ from uuid import uuid4
 from execution_models import ExecutionTaskFile
 from flask import Blueprint, jsonify, request
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import defer, joinedload, selectinload
+from sqlalchemy.orm import defer, joinedload, selectinload, load_only
 from models import db, Test, TestGroup, Variant, Question, Attempt
 from auth import teacher_required, current_user_id
 from validation import validate_test_payload, validate_test_instructions
@@ -324,9 +324,61 @@ def create_test():
         return jsonify({'error': str(e)}), 422
 
 
+def _preview_test(test_id):
+    fields = ('id', 'order', 'type', 'title', 'body', 'max_points', 'check_type', 'ui_config', 'allow_intermediate_check')
+    test = Test.query.options(
+        load_only(Test.id, Test.title, Test.instructions, Test.time_limit),
+        selectinload(Test.variants.and_(Variant.archived.is_(False))).load_only(
+            Variant.id, Variant.test_id, Variant.title, Variant.order, Variant.archived,
+        ).selectinload(Variant.questions).load_only(*(getattr(Question, field) for field in fields)),
+    ).get_or_404(test_id)
+    variants = test.current_variants
+    keys = ('lang', 'allowed_languages', 'submission_modes', 'allowed_extensions',
+            'entrypoint', 'max_files', 'max_file_bytes', 'max_total_bytes')
+    configurations = {}
+    if variants:
+        variant_ids = [variant.id for variant in variants]
+        if db.engine.dialect.name == 'postgresql':
+            from sqlalchemy.dialects.postgresql import JSONB
+            # Parse each configuration once inside PostgreSQL and return only UI settings.
+            # Large IO fixtures, checker code and private grading material stay in the DB.
+            config = db.func.nullif(db.cast(Question.check_config, JSONB), db.cast('null', JSONB))
+            entries = db.func.jsonb_each(config).table_valued('key', 'value').lateral()
+            query = db.select(Question.id, db.func.jsonb_object_agg(entries.c.key, entries.c.value)).select_from(
+                Question).join(entries, db.true()).where(Question.variant_id.in_(variant_ids),
+                    db.or_(Question.check_type.in_(('ai', 'docker', 'tests_then_ai', 'manual')), Question.type == 'code_input'),
+                    entries.c.key.in_(keys)).group_by(Question.id)
+            configurations = dict(db.session.execute(query).all())
+        else:
+            rows = db.session.execute(db.select(Question.id, *(Question.check_config[key] for key in keys)).where(
+                Question.variant_id.in_(variant_ids)))
+            configurations = {row[0]: {key: value for key, value in zip(keys, row[1:]) if value is not None} for row in rows}
+    from executor_validation import default_language
+    result = dict(id=test.id, title=test.title, instructions=test.instructions, time_limit=test.time_limit, variants=[])
+    for variant in variants:
+        questions = []
+        for question in variant.questions:
+            item = {field: getattr(question, field) for field in fields}
+            if question.check_type in ('ai', 'docker', 'tests_then_ai', 'manual'):
+                config = configurations.get(question.id, {})
+                config.setdefault('lang', default_language(question.check_type, config, question.ui_config))
+                config.setdefault('allowed_languages', [config['lang']])
+                config.setdefault('submission_modes', ['files', 'code', 'project', 'repository'] if question.type in (
+                    'code_input', 'interactive') else ['text', 'files'])
+                item['submission_config'] = config
+                item['files_url'] = f'/api/preview/questions/{question.id}/files'
+            elif question.type == 'code_input' and configurations.get(question.id, {}).get('lang'):
+                item['check_config'] = {'lang': configurations[question.id]['lang']}
+            questions.append(item)
+        result['variants'].append(dict(id=variant.id, title=variant.title, questions=questions))
+    return result
+
+
 @tests_bp.route('/api/tests/<int:test_id>', methods=['GET'])
 @teacher_required
 def get_test(test_id):
+    if request.args.get('view') == 'preview':
+        return jsonify(_preview_test(test_id))
     if request.args.get('view') == 'overview':
         test = Test.query.options(
             defer(Test.source_json),

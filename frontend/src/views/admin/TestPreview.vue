@@ -73,7 +73,10 @@
       </div>
     </div>
   </div>
-  <div v-else class="text-center py-5"><div class="spinner-border" /></div>
+  <div v-else-if="loadError" class="alert alert-danger" role="alert">
+    {{ loadError }} <button type="button" class="btn btn-sm btn-outline-danger ms-2" @click="loadTest">Повторить</button>
+  </div>
+  <div v-else class="text-center py-5"><div class="spinner-border" role="status" aria-label="Загрузка работы" /></div>
 </template>
 
 <script setup>
@@ -108,6 +111,7 @@ const questionComponents = {
 
 const route = useRoute()
 const test = ref(null)
+const loadError = ref('')
 const activeVariant = ref(0)
 const activeTab = ref(0)
 const answers = reactive({})
@@ -121,7 +125,7 @@ const usesSubmission=q=>!!q && ['ai','docker','tests_then_ai','manual'].includes
 const previewQuestion=computed(()=>{
   const q=currentQuestion.value
   if(!usesSubmission(q))return q
-  const config=q.check_config || {},lang=config.lang || (['docker','tests_then_ai'].includes(q.check_type)?'python':'text')
+  const config=q.submission_config || q.check_config || {},lang=config.lang || (['docker','tests_then_ai'].includes(q.check_type)?'python':'text')
   return {...q,files_url:`/api/preview/questions/${q.id}/files`,submission_config:{...config,lang,allowed_languages:config.allowed_languages || [lang],submission_modes:config.submission_modes || (q.type==='code_input'?['files','code','project','repository']:['text','files'])}}
 })
 const progressPct = computed(() => {
@@ -133,11 +137,17 @@ const progressPct = computed(() => {
 
 watch(activeVariant, () => { activeTab.value = hasInstructions.value ? -1 : 0 })
 
-onMounted(async () => {
-  const { data } = await api.getTest(route.params.id)
-  test.value = data
-  activeTab.value = hasInstructions.value ? -1 : 0
-})
+async function loadTest() {
+  loadError.value = ''
+  try {
+    const { data } = await api.getTestPreview(route.params.id)
+    test.value = data
+    activeTab.value = hasInstructions.value ? -1 : 0
+  } catch (error) {
+    loadError.value = error.response?.data?.error || 'Не удалось загрузить работу. Повторите попытку.'
+  }
+}
+onMounted(loadTest)
 
 function questionComponent(type) {
   return questionComponents[type] || TextInputQuestion

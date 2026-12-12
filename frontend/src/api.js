@@ -76,6 +76,7 @@ export default {
   moveTestToGroup: (id, groupId) => api.put(`/tests/${id}/group`, { group_id: groupId }),
   createTest: (data) => api.post('/tests', data),
   getTest: (id) => api.get(`/tests/${id}`),
+  getTestPreview: id => api.get(`/tests/${id}`, { params: { view: 'preview' } }),
   getTestOverview: (id) => api.get(`/tests/${id}`, { params: { view: 'overview' } }),
   updateTest: (id, data) => api.put(`/tests/${id}`, data),
   updateTestParams: (id, data) => api.put(`/tests/${id}/params`, data),
