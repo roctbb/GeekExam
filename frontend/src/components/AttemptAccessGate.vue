@@ -22,7 +22,7 @@
 <script setup>
 import { ref, onMounted, onUnmounted } from 'vue'
 import api from '../api'
-import { screenCapture } from '../utils/screenCapture'
+import { captureSupportError, screenCapture } from '../utils/screenCapture'
 import { createAttemptTimer } from '../utils/attemptTimer'
 const props = defineProps({ attemptId: [String, Number] })
 const emit = defineEmits(['ready', 'blocked', 'status', 'finished'])
@@ -50,7 +50,9 @@ async function check(force = false) {
     needsScreen.value = data.recording_required && !captureReady
     if (!captureReady) {
       step.value = 'screen'
-      if (!preparation.value && !screenCapture.ready()) preparation.value = (await api.startScreen(props.attemptId)).data.screen_recording
+      const unsupported = captureSupportError()
+      error.value = unsupported || screenCapture.state.error
+      if (!unsupported && !preparation.value && !screenCapture.ready()) preparation.value = (await api.startScreen(props.attemptId)).data.screen_recording
     }
     setReady(!data.paused && captureReady)
   } catch (e) {

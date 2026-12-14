@@ -39,7 +39,8 @@ import { ref, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '../api'
 import { proveInClassroom, waitForGuardPolicy } from '../utils/autoDeviceBinding'
-import { screenCapture } from '../utils/screenCapture'
+import { captureSupportError, screenCapture } from '../utils/screenCapture'
+import { createRecordingJoin, JoinChanged } from '../utils/recordingJoin'
 
 const router = useRouter()
 const code = ref('')
@@ -54,10 +55,15 @@ async function receive(data) {
   if (data.test_title) testTitle.value = data.test_title
   if (data.resuming !== undefined) resuming.value = data.resuming
   if (data.guard_proof) {
-    if (data.record_screen_required) { pending = data.guard_proof; step.value = 'network' }
+    if (data.record_screen_required) {
+      const unsupported = captureSupportError()
+      if (unsupported) { error.value = unsupported; return }
+      const enteredCode = code.value
+      pending = createRecordingJoin(data.guard_proof, proof => api.joinTest(enteredCode, proof))
+      step.value = 'network'
+    }
     else await receive((await confirmGuard(code.value, data.guard_proof)).data)
   }
-  else if (data.screen_recording) { pending = data.screen_recording; step.value = 'screen' }
   else if (data.attempt_id) { leaving = true; router.push(`/attempt/${data.attempt_id}`) }
 }
 function backToCode() {
@@ -71,21 +77,23 @@ async function advance() {
   loading.value = true; error.value = ''
   try {
     if (step.value === 'network') {
-      // Start a fresh proof on every retry: denied permission must not burn the flow.
-      const initial = await api.joinTest(code.value)
-      if (!initial.data.guard_proof) { await receive(initial.data); return }
-      const result = await confirmGuard(code.value, initial.data.guard_proof)
-      await receive(result.data)
+      await pending.checkNetwork()
+      step.value = 'screen'
     } else {
-      await screenCapture.start(pending)
-      const result = await api.joinTest(code.value, { recording_id: pending.id })
+      await screenCapture.start({ prepare: pending.prepare })
+      const result = await api.joinTest(code.value, { recording_id: screenCapture.state.id })
       await receive(result.data)
     }
   } catch (e) {
-    error.value = e.response?.data?.error || screenCapture.state.error || e.message || 'Разрешение не получено. Повторите проверку.'
-    if (e.response?.data?.error_code?.startsWith('guard_') || e.response?.data?.error_code === 'screen_required' || e.response?.status === 410) {
-      screenCapture.dispose(); step.value = 'network'
+    const message = e.response?.data?.error || (step.value === 'screen' && screenCapture.state.error) || e.message || 'Разрешение не получено. Повторите проверку.'
+    if (e instanceof JoinChanged || e.response?.data?.error_code?.startsWith('guard_') || e.response?.data?.error_code === 'screen_required' || e.response?.status === 410) {
+      backToCode()
+      if (e instanceof JoinChanged && e.attemptId) return receive({ attempt_id: e.attemptId })
+    } else if (step.value === 'screen') {
+      screenCapture.dispose()
+      if (pending.needsNetwork()) step.value = 'network'
     }
+    error.value = message
   } finally { loading.value = false; checkingGuard.value = false }
 }
 onUnmounted(() => { if (!leaving) screenCapture.dispose() })

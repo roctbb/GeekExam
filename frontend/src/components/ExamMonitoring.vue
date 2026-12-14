@@ -25,12 +25,12 @@
         <div class="form-check mb-2">
           <input id="monitor-strict" v-model="strictMode" type="checkbox" class="form-check-input" :disabled="saving" @change="changeStrictMode">
           <label class="form-check-label" for="monitor-strict">Строгий режим</label>
-          <p class="form-text mb-0">Попытка закрепляется за одним устройством в сети кабинета. До сдачи на нём доступны только разрешённые ресурсы. Материалы курсов CodingProjects закрываются для аккаунта ученика на всех устройствах.</p>
+          <p class="form-text mb-0">Попытка закрепляется за одним устройством в сети кабинета. До сдачи на нём доступны только разрешённые ресурсы. Материалы курсов CodingProjects закрываются для аккаунта ученика на всех устройствах.<span v-if="!strictMode"> Чтобы настроить запись экрана, включите строгий режим.</span></p>
         </div>
         <div v-if="strictMode" class="form-check mb-2">
           <input id="monitor-record-screen" v-model="recordScreen" type="checkbox" class="form-check-input" :disabled="saving" @change="dirty = true">
           <label class="form-check-label" for="monitor-record-screen">Требовать запись полного экрана</label>
-          <p class="form-text mb-0">Без звука, кадр раз в 3 секунды. Перед началом ученик подтверждает сеть и доступ к экрану. Хранение — 90 дней.</p>
+          <p class="form-text mb-0">Для записи рекомендуем Chrome или Edge на компьютере. Перед началом ученик подтверждает сеть и выбирает «Весь экран». Без звука, кадр раз в 3 секунды. Хранение — 90 дней.</p>
         </div>
         <div class="form-check mb-2">
           <input id="monitor-require-guard" v-model="requireGuard" type="checkbox" class="form-check-input" :disabled="saving || strictMode" @change="changeGuardRequirement">

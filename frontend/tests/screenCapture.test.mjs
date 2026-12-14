@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createScreenCapture, encodeFrame, FRAME_MAX_BYTES } from '../src/utils/screenCapture.js'
+import { captureSupportError, createScreenCapture, encodeFrame, FRAME_MAX_BYTES } from '../src/utils/screenCapture.js'
 import { createAttemptTimer } from '../src/utils/attemptTimer.js'
 
 function captureFixture(surface) {
@@ -18,12 +18,76 @@ function captureFixture(surface) {
 }
 
 test('window and tab capture are rejected before any media upload', async () => {
-  for (const surface of ['window','browser',undefined]) {
+  for (const surface of ['window','browser']) {
     const f = captureFixture(surface)
     await assert.rejects(f.capture.start({id:'s',token:'t'}), /Весь экран/)
     assert.equal(f.uploaded.length,0)
     assert.equal(f.stopped(),1)
   }
+})
+
+test('unsupported browsers get an actionable warning before LAN and unknown sources never count as a monitor', async () => {
+  const devices = { getDisplayMedia() {}, getSupportedConstraints: () => ({}) }
+  assert.match(captureSupportError(devices), /Chrome или Edge/)
+  assert.equal(captureSupportError({ ...devices, getSupportedConstraints: () => ({displaySurface:true}) }), '')
+  for (const surface of [undefined, 'unknown', 'application']) {
+    const f = captureFixture(surface)
+    await assert.rejects(f.capture.start({id:'s',token:'t'}), /Браузер не может подтвердить/)
+    assert.equal(f.uploaded.length,0)
+    assert.equal(f.stopped(),1)
+  }
+})
+
+test('only a working full-screen source can reserve Guard or upload a frame', async () => {
+  let reservations = 0
+  const prepare = async () => { reservations++; return {id:'prepared',token:'private'} }
+  for (const surface of ['window', 'browser', undefined]) {
+    const f = captureFixture(surface)
+    await assert.rejects(f.capture.start({prepare}))
+    assert.equal(reservations,0)
+    assert.equal(f.uploaded.length,0)
+  }
+  const f = captureFixture()
+  await f.capture.start({prepare})
+  assert.equal(reservations,1)
+  assert.deepEqual(f.uploaded[0].slice(0,2),['prepared','private'])
+  assert.equal(f.capture.ready(),true)
+  await f.scheduled[0].fn()
+  assert.equal(reservations,1)
+})
+
+test('losing the screen while Guard applies the policy cannot start the timer or upload a frame', async () => {
+  const f = captureFixture()
+  await assert.rejects(f.capture.start({prepare: async () => {
+    f.events.ended()
+    return {id:'prepared',token:'private'}
+  }}), /остановлена/)
+  assert.equal(f.capture.ready(),false)
+  assert.equal(f.uploaded.length,0)
+  assert.equal(f.scheduled.length,0)
+})
+
+test('a late acknowledgement from a previous stream cannot confirm or overlap the replacement', async () => {
+  const f = captureFixture()
+  let release
+  const uploads = []
+  f.capture.configure({ upload: async id => {
+    uploads.push(id)
+    if (id === 'old') await new Promise(resolve => { release = resolve })
+  }})
+  const first = f.capture.start({id:'old',token:'old'})
+  await new Promise(resolve => setImmediate(resolve))
+  const second = f.capture.start({id:'new',token:'new'})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(uploads,['old'])
+  assert.equal(f.capture.ready(),false)
+  release()
+  await assert.rejects(first,/остановлена/)
+  await second
+  assert.deepEqual(uploads,['old','new'])
+  assert.equal(f.capture.state.id,'new')
+  assert.equal(f.capture.ready(),true)
+  assert.equal(f.scheduled.length,1)
 })
 
 test('first frame is acknowledged before readiness and capture stop immediately blocks work', async () => {

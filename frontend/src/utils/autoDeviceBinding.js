@@ -1,5 +1,5 @@
 // Local calls carry only an opaque single-use token; never login cookies or IP claims.
-export async function sendLocalProof(item, { fetchLocal = fetch, signal } = {}) {
+export async function sendLocalProof(item, { fetchLocal = fetch, signal, requireReceipt = false } = {}) {
   const url = new URL(item.url)
   if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/v1/browser-proof' || url.search || url.hash) {
     throw Error('invalid_endpoint')
@@ -16,7 +16,10 @@ export async function sendLocalProof(item, { fetchLocal = fetch, signal } = {}) 
       await new Promise(resolve => setTimeout(resolve, (retry + 1) * (250 + Math.random() * 350)))
       response = await fetchLocal(url.href, options)
     }
-    confirmed = response.ok
+    if (response.ok && requireReceipt) {
+      const receipt = await response.json()
+      confirmed = receipt.state === 'proved' && receipt.id === item.id
+    } else confirmed = response.ok
   } catch { /* A lost response does not mean the agent failed to prove the request. */ }
   return { id: item.id, confirmed }
 }
@@ -78,16 +81,20 @@ export function createAutoDeviceBinding({ start, finish, fetchLocal = fetch, onC
   }
 }
 
-export async function proveInClassroom({ ticket, items }) {
+export async function proveInClassroom({ ticket, items }, { requireReceipt = false, fetchLocal = fetch } = {}) {
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 12000)
   try {
-    const pending = items.map(item => sendLocalProof(item, { signal: controller.signal }))
+    const pending = items.map(item => sendLocalProof(item, { signal: controller.signal, requireReceipt, fetchLocal }))
     const candidates = await Promise.race([
       Promise.any(pending.map(value => value.then(result => result.confirmed ? result : Promise.reject(Error('unconfirmed'))))).then(result => [result]).catch(() => Promise.allSettled(pending).then(rows => rows.filter(row => row.status === 'fulfilled').map(row => row.value))),
       Promise.allSettled(pending).then(rows => rows.filter(row => row.status === 'fulfilled').map(row => row.value)),
     ])
     candidates.sort((a, b) => Number(b.confirmed) - Number(a.confirmed))
+    if (requireReceipt) {
+      if (!candidates[0]?.confirmed) throw Error('Guard не подтвердил устройство. Проверьте Wi-Fi кабинета, вход в Guard и разрешение доступа к локальной сети.')
+      return { guard_ticket: ticket, proof_ids: [candidates[0].id] }
+    }
     return { guard_ticket: ticket, proof_ids: candidates.map(candidate => candidate.id) }
   } finally {
     controller.abort()
