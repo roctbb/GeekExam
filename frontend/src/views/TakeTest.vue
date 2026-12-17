@@ -383,6 +383,7 @@ async function doFinish() {
     saveClosed.value = true
   }
   try {
+    if (timeLeft.value === null || timeLeft.value > 2) await screenCapture.flush()
     await api.finishAttempt(route.params.id)
     showFinished({})
   } catch (e) {

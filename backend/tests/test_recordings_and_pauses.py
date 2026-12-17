@@ -420,3 +420,128 @@ def test_pause_waits_for_inflight_save_then_blocks_later_writes(platform):
     assert platform.student.put('/api/answers/1', json={'value': {'text': 'after pause'}}).status_code == 423
     with platform.app.app_context():
         assert db.session.get(Answer, 1).value == {'text': 'before pause'}
+
+
+def video_clip(count=10, *, codec='libvpx-vp9', audio=False):
+    import av
+    sink = io.BytesIO()
+    with av.open(sink, mode='w', format='webm') as dest:
+        stream = dest.add_stream(codec, rate=2)
+        stream.width, stream.height, stream.pix_fmt = 320, 180, 'yuv420p'
+        stream.options = {'deadline': 'realtime', 'cpu-used': '8'}
+        if audio:
+            dest.add_stream('libopus', rate=48000)
+        for i in range(count):
+            frame = av.VideoFrame.from_image(Image.new('RGB', (320, 180), (i, 80, 120)))
+            frame.pts = i
+            dest.mux(stream.encode(frame))
+        dest.mux(stream.encode(None))
+    return sink.getvalue()
+
+
+def post_clip(client, prepared, body):
+    return client.post(f'/api/screen-sessions/{prepared["id"]}/frames', data=body,
+        content_type='video/webm', headers={'X-Screen-Token': prepared['token']})
+
+
+def backdate_last_frame(platform, seconds):
+    with platform.app.app_context():
+        at = datetime.utcnow() - timedelta(seconds=seconds)
+        db.session.query(ScreenSession).one().last_frame_at = at
+        db.session.query(ScreenFrame).order_by(ScreenFrame.received_at.desc()).first().received_at = at
+        db.session.commit()
+
+
+def test_vp9_requires_first_still_and_rejects_invalid_or_unexpected_media(platform):
+    prepared = preparation(platform)
+    assert prepared['video'] == dict(codec='vp9', interval_ms=5000, max_bytes=102400)
+    clip = video_clip()
+    assert post_clip(platform.student, prepared, clip).status_code == 409
+    assert post_frame(platform.student, prepared).status_code == 200
+    backdate_last_frame(platform, 6)
+    assert post_clip(platform.other, prepared, clip).status_code == 403
+    assert post_clip(platform.student, {**prepared, 'token': 'forged'}, clip).status_code == 403
+    assert post_clip(platform.student, prepared, bytes(102401)).status_code == 413
+    for invalid in [image(), clip[:10], video_clip(14), video_clip(codec='libvpx'), video_clip(audio=True)]:
+        assert post_clip(platform.student, prepared, invalid).status_code == 422
+    with platform.app.app_context():
+        assert db.session.query(ScreenFrame).count() == 1
+
+
+def test_vp9_playback_is_private_seekable_and_keeps_webp_and_s3_paths(platform):
+    import av
+    prepared = preparation(platform)
+    assert post_frame(platform.student, prepared).status_code == 200
+    backdate_last_frame(platform, 6)
+    assert post_clip(platform.student, prepared, video_clip()).status_code == 200
+    snapshot = platform.teacher.get('/api/attempts/1/recording').json
+    assert (snapshot['test_id'], snapshot['test_title'], snapshot['user_name']) == (1, 'Test', 'Student')
+    still, video = snapshot['frames']
+    assert 'video_ms' not in still and video['video_ms'] == 5000
+    assert platform.student.get(video['url']).status_code == 403
+    response = platform.teacher.get(video['url'])
+    assert response.mimetype == 'video/webm' and response.cache_control.no_store
+    with av.open(io.BytesIO(response.data)) as saved:
+        assert saved.duration == 5000000
+        saved.seek(2000000)
+        assert len(list(saved.decode(video=0))) == 10
+    response.close()
+    assert platform.teacher.get(video['url'], headers={'Range': 'bytes=0-31'}).status_code == 206
+    client = Mock()
+    client.generate_presigned_url.return_value = 'https://private.example/signed'
+    with patch('screen_recording.s3', return_value=client), patch('config.S3_BUCKET', 'private'):
+        with platform.app.app_context():
+            screen.maintain()
+        first, second = [call.kwargs for call in client.put_object.call_args_list]
+        assert first['Key'].endswith('.webp') and first['ContentType'] == 'image/webp'
+        assert second['Key'].endswith('.webm') and second['ContentType'] == 'video/webm'
+        assert second['CacheControl'] == 'private, no-store'
+        assert platform.teacher.get(video['url']).status_code == 302
+        assert client.generate_presigned_url.call_args.kwargs['Params']['Key'] == second['Key']
+
+
+def test_delayed_clip_followed_by_short_final_upload_does_not_allow_a_burst(platform):
+    prepared = preparation(platform)
+    assert post_frame(platform.student, prepared).status_code == 200
+    backdate_last_frame(platform, 8)
+    assert post_clip(platform.student, prepared, video_clip()).status_code == 200
+    backdate_last_frame(platform, 1.5)
+    short = video_clip(3)
+    assert post_clip(platform.student, prepared, short).status_code == 200
+    backdate_last_frame(platform, .8)
+    assert post_clip(platform.student, prepared, short).status_code == 429
+    frames = platform.teacher.get('/api/attempts/1/recording').json['frames']
+    assert frames[-1]['video_ms'] == 1500
+
+
+def test_timeline_smooths_upload_jitter_but_marks_lost_fragments_and_session_changes():
+    from routes.recordings import media_items
+    start = datetime.utcnow()
+    def frame(t, ms=5000, session='first'):
+        return SimpleNamespace(id=t, session_id=session, received_at=start+timedelta(seconds=t), video_ms=ms)
+    data = media_items([frame(0, None), frame(8), frame(10), frame(20), frame(27, session='second')])
+    assert [item['at'] for item in data] == [utc_iso(start+timedelta(seconds=t)) for t in (0,0,5,15,22)]
+
+
+def test_video_migration_preserves_old_stills_and_blocks_lossy_downgrade():
+    import importlib.util
+    from pathlib import Path
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    path = Path(__file__).parents[1]/'migrations/versions/eb66f2c1a741_screen_video.py'
+    spec = importlib.util.spec_from_file_location('video_migration', path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with sa.create_engine('sqlite://').begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE screen_frames (id INTEGER PRIMARY KEY)')
+        connection.exec_driver_sql('INSERT INTO screen_frames VALUES (1)')
+        with patch.object(migration, 'op', Operations(MigrationContext.configure(connection))):
+            migration.upgrade()
+            assert connection.exec_driver_sql('SELECT * FROM screen_frames').one() == (1, None)
+            connection.exec_driver_sql('INSERT INTO screen_frames VALUES (2, 5000)')
+            with pytest.raises(RuntimeError):
+                migration.downgrade()
+            connection.exec_driver_sql('DELETE FROM screen_frames WHERE id=2')
+            migration.downgrade()
+            assert connection.exec_driver_sql('SELECT * FROM screen_frames').one() == (1,)

@@ -42,7 +42,12 @@
                 :value="monitor.byAttempt.value[a.id]?.guard" channel="guard" :stale="monitor.stale.value" :finished="!!a.finished_at" :enabled="monitor.data.value?.config?.enabled !== false" />
               <span v-else class="text-muted">—</span>
             </td>
-            <td v-if="showRecordingColumn"><RecordingStatus :required="a.recording_required" :value="monitor.byAttempt.value[a.id]?.recording" :stale="monitor.stale.value" /></td>
+            <td v-if="showRecordingColumn">
+              <RecordingStatus :required="a.recording_required" :value="monitor.byAttempt.value[a.id]?.recording" :stale="monitor.stale.value" />
+              <RouterLink v-if="a.recording_required" class="d-block small mt-1 text-nowrap"
+                :to="{ name: 'attempt-recording', params: { id: a.id } }" target="_blank" rel="noopener"
+                :aria-label="`Смотреть запись экрана · ${a.user_name} (в новой вкладке)`"><AppIcon name="play" />Смотреть</RouterLink>
+            </td>
             <td class="text-muted small">{{ fmt(a.started_at) }}</td>
             <td class="text-muted small">{{ fmt(a.finished_at) || '—' }}</td>
             <td>

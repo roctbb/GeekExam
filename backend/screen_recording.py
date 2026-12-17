@@ -16,6 +16,7 @@ from recording_models import ScreenSession, ScreenFrame
 from presence_models import PresenceEvent, ExamWifiAlert
 from time_utils import utc_iso
 import config
+import screen_video
 
 INTERVAL_MS = 3000
 MAX_BYTES = 64 * 1024
@@ -99,7 +100,8 @@ def prepare(test_id, user_id, version, *, attempt=None, admission=None, candidat
                         admission=asdict(admission) if admission else None, candidate=candidate, proof_id=proof_id)
     db.session.add(row)
     db.session.commit()
-    return dict(id=row.id, token=token, interval_ms=INTERVAL_MS, max_bytes=MAX_BYTES, width=1600)
+    return dict(id=row.id, token=token, interval_ms=INTERVAL_MS, max_bytes=MAX_BYTES, width=1600,
+                video=dict(codec='vp9', interval_ms=screen_video.SEGMENT_MS, max_bytes=screen_video.MAX_BYTES))
 
 
 def attach(attempt, row):
@@ -113,11 +115,19 @@ def attach(attempt, row):
 
 
 def local_path(frame):
-    return Path(config.SCREEN_SPOOL_DIR) / frame.session_id / (frame.id + '.webp')
+    return Path(config.SCREEN_SPOOL_DIR) / frame.session_id / filename(frame)
+
+
+def filename(frame):
+    return frame.id + ('.webm' if frame.video_ms else '.webp')
+
+
+def content_type(frame):
+    return 'video/webm' if frame.video_ms else 'image/webp'
 
 
 def object_key(frame):
-    return '/'.join(filter(None, (config.SCREEN_S3_PREFIX, frame.session_id, frame.id + '.webp')))
+    return '/'.join(filter(None, (config.SCREEN_S3_PREFIX, frame.session_id, filename(frame))))
 
 
 def s3():
@@ -130,8 +140,35 @@ def s3():
         config=Config(connect_timeout=3, read_timeout=10, retries={'max_attempts': 2}))
 
 
-def save_frame(row, body):
+def check_webp(body):
     from PIL import Image, UnidentifiedImageError
+    if not body or len(body) > MAX_BYTES:
+        abort(413)
+    try:
+        with Image.open(io.BytesIO(body), formats=['WEBP']) as image:
+            if image.width > 1600 or image.height > 3200 or image.width < 100 or image.height < 100:
+                abort(422)
+            image.load()
+    except (UnidentifiedImageError, OSError, ValueError):
+        abort(422)
+
+
+def check_video_rate(row, at):
+    if not row.last_frame_at:
+        abort(409)
+    elapsed = (at - row.last_frame_at).total_seconds()
+    if elapsed < .4:
+        abort(429)
+    # Allow a delayed fragment followed by a fast upload or the closing
+    # fragment. Do not allow repeated bursts.
+    if elapsed < 3:
+        recent = db.session.scalar(db.select(db.func.count()).select_from(ScreenFrame).where(
+            ScreenFrame.session_id == row.id, ScreenFrame.received_at > at - timedelta(seconds=4.5)))
+        if recent >= 2:
+            abort(429)
+
+
+def save_frame(row, body, *, video_ms=None):
     at = datetime.utcnow()
     if row.stopped_at or (not row.attempt_id and at-row.created_at > timedelta(minutes=3)):
         abort(410)
@@ -144,23 +181,18 @@ def save_frame(row, body):
             previous = active(attempt)
             if previous and previous.created_at > row.created_at:
                 abort(409)
-    if row.last_frame_at and (at-row.last_frame_at).total_seconds() < INTERVAL_MS/1000:
-        abort(429)
-    if not body or len(body) > MAX_BYTES:
-        abort(413)
-    try:
-        with Image.open(io.BytesIO(body), formats=['WEBP']) as image:
-            if image.width > 1600 or image.height > 3200 or image.width < 100 or image.height < 100:
-                abort(422)
-            image.load()
-    except (UnidentifiedImageError, OSError, ValueError):
-        abort(422)
+    if video_ms:
+        check_video_rate(row, at)
+    else:
+        if row.last_frame_at and (at-row.last_frame_at).total_seconds() < INTERVAL_MS / 1000:
+            abort(429)
+        check_webp(body)
     root = Path(config.SCREEN_SPOOL_DIR)
     root.mkdir(parents=True, exist_ok=True)
     backlog = db.session.scalar(db.select(db.func.coalesce(db.func.sum(ScreenFrame.size), 0)).where(ScreenFrame.uploaded.is_(False)))
     if backlog + len(body) > config.SCREEN_SPOOL_MAX_BYTES or shutil.disk_usage(root).free < 256*1024**2:
         abort(jsonify_error('Хранилище записи временно недоступно. Обратитесь к преподавателю.', 'screen_storage_full'))
-    frame = ScreenFrame(id=str(uuid4()), session_id=row.id, received_at=at, size=len(body))
+    frame = ScreenFrame(id=str(uuid4()), session_id=row.id, received_at=at, size=len(body), video_ms=video_ms)
     target = local_path(frame)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_suffix('.tmp')
@@ -275,7 +307,7 @@ def maintain(limit=100, renew=None):
         client = client or s3()
         with local_path(frame).open('rb') as body:
             client.put_object(Bucket=config.S3_BUCKET, Key=object_key(frame), Body=body,
-                              ContentType='image/webp', CacheControl='private, no-store')
+                              ContentType=content_type(frame), CacheControl='private, no-store')
         frame.uploaded = True
         db.session.commit()
         local_path(frame).unlink(missing_ok=True)
@@ -308,7 +340,7 @@ def prune(at=None, renew=None):
             modified = path.stat().st_mtime
         except FileNotFoundError:
             continue
-        if path.suffix not in ('.webp', '.tmp') or modified >= at.replace(tzinfo=timezone.utc).timestamp()-3600:
+        if path.suffix not in ('.webp', '.webm', '.tmp') or modified >= at.replace(tzinfo=timezone.utc).timestamp()-3600:
             continue
         frame = db.session.get(ScreenFrame, path.stem)
         if frame is None or frame.uploaded:

@@ -32,3 +32,13 @@ test('unrecorded beginning, missing frame batches and trailing gaps retain elaps
   assert.equal(frameAt(data.frames,Date.parse(at(1))),null)
   assert.equal(frameAt(data.frames,Date.parse(at(20))).at,at(20))
 })
+
+test('mixed playback uses clip durations and retains missing time', () => {
+  const data = recording({frames:[
+    {at:at(0)}, {at:at(0),video_ms:5000}, {at:at(5),video_ms:5000}, {at:at(13),video_ms:1500},
+  ]})
+  assert.deepEqual(recordingTimeline(data).gaps,[{start:10,end:13,kind:'gap'}])
+  assert.equal(frameAt(data.frames, Date.parse(at(0))), data.frames[1])
+  assert.equal(frameAt(data.frames, Date.parse(at(9.5))), data.frames[2])
+  assert.equal(frameAt(data.frames, Date.parse(at(14))), data.frames[3])
+})

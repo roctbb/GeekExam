@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from flask import Blueprint, abort, jsonify, request, send_file, redirect
 from auth import api_login_required, teacher_required, current_user_id
 from models import db, Test, Attempt
@@ -8,6 +8,7 @@ from attempt_pauses import timing, apply_pause
 from time_utils import utc_iso
 import guard_admission as guard
 import screen_recording as screen
+import screen_video
 
 recordings_bp = Blueprint('recordings', __name__)
 
@@ -47,6 +48,24 @@ def start(attempt_id):
 @recordings_bp.post('/api/screen-sessions/<uuid:session_id>/frames')
 @api_login_required
 def frame(session_id):
+    if request.mimetype == 'video/webm':
+        body = request.stream.read(screen_video.MAX_BYTES + 1)
+        if not body or len(body) > screen_video.MAX_BYTES:
+            abort(413)
+        # Authorize first. Do not hold attempt or answer locks while decoding.
+        row = db.session.get(ScreenSession, str(session_id))
+        if not row or row.user_id != current_user_id() or not screen.authorized(row):
+            abort(403)
+        if row.stopped_at:
+            abort(410)
+        screen.check_video_rate(row, datetime.utcnow())
+        db.session.rollback()
+        try:
+            body, duration = screen_video.validate_clip(body)
+        except ValueError:
+            abort(422)
+        row = screen.lock_session(session_id, current_user_id())
+        return jsonify(screen.save_frame(row, body, video_ms=duration))
     if request.content_type != 'image/webp':
         abort(415)
     body = request.stream.read(screen.MAX_BYTES+1)
@@ -118,6 +137,28 @@ def pause_one(attempt_id):
     return pause(attempt.test_id, attempt.id)
 
 
+def media_items(frames):
+    """Keep contiguous clips together despite variable acknowledgement latency.
+
+    The storage and access clocks always use actual server receipt times.
+    Never bridge a missing five-second clip or a switch of recording sessions.
+    """
+    media = []
+    previous_start = previous_end = previous_session = None
+    for frame in frames:
+        duration = timedelta(milliseconds=frame.video_ms or 0)
+        start = frame.received_at - duration
+        if frame.video_ms and previous_session == frame.session_id and previous_end is not None:
+            if abs((start-previous_end).total_seconds()) < 4:
+                start = previous_end
+        if previous_start is not None:
+            start = max(start, previous_start)
+        media.append(dict(at=utc_iso(start), url=f'/api/recording-frames/{frame.id}',
+                          **({'video_ms': frame.video_ms} if frame.video_ms else {})))
+        previous_start, previous_end, previous_session = start, start + duration, frame.session_id
+    return media
+
+
 @recordings_bp.get('/api/attempts/<int:attempt_id>/recording')
 @teacher_required
 def recording(attempt_id):
@@ -127,9 +168,10 @@ def recording(attempt_id):
     events = db.session.scalars(db.select(PresenceEvent).where(PresenceEvent.attempt_id == attempt_id,
         PresenceEvent.kind.in_(['screen_interrupted', 'attempt_paused'])).order_by(PresenceEvent.started_at)).all()
     pauses = db.session.scalars(db.select(PauseAction).where(PauseAction.attempt_id == attempt_id).order_by(PauseAction.id)).all()
-    response = jsonify(required=attempt.recording_required, started_at=utc_iso(attempt.started_at),
+    response = jsonify(required=attempt.recording_required, test_id=attempt.test_id, test_title=attempt.test.title,
+        user_name=attempt.user.name, started_at=utc_iso(attempt.started_at),
         ended_at=utc_iso(attempt.finished_at or datetime.utcnow()), pending_uploads=sum(not f.uploaded for f in frames),
-        interval_ms=screen.INTERVAL_MS, frames=[dict(at=utc_iso(f.received_at), url=f'/api/recording-frames/{f.id}') for f in frames],
+        interval_ms=screen.INTERVAL_MS, frames=media_items(frames),
         interruptions=[dict(start=utc_iso(e.started_at), end=utc_iso(e.ended_at), reason=e.details.get('reason')) for e in events if e.kind == 'screen_interrupted'],
         pause_intervals=[dict(start=utc_iso(e.started_at), end=utc_iso(e.ended_at)) for e in events if e.kind == 'attempt_paused'],
         pauses=[dict(at=utc_iso(p.created_at), scope=p.scope, paused=p.paused, teacher_id=p.teacher_id) for p in pauses])
@@ -144,7 +186,7 @@ def recording_frame(frame_id):
     response = None
     if not frame.uploaded:
         try:
-            response = send_file(screen.local_path(frame), mimetype='image/webp', conditional=True)
+            response = send_file(screen.local_path(frame), mimetype=screen.content_type(frame), conditional=True)
         except FileNotFoundError:
             # The uploader may commit and unlink between the DB read and open().
             db.session.refresh(frame)

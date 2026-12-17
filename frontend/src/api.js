@@ -59,7 +59,7 @@ api.interceptors.response.use(
 
 screenCapture.configure({
   upload: (id, token, blob) => api.post(`/screen-sessions/${id}/frames`, blob, {
-    headers: { 'Content-Type': 'image/webp', 'X-Screen-Token': token }, timeout: 10000,
+    headers: { 'Content-Type': blob.type, 'X-Screen-Token': token }, timeout: 10000,
   }),
   report: (id, token, reason) => api.post(`/screen-sessions/${id}/stop`, { reason }, { headers: { 'X-Screen-Token': token } }),
 })

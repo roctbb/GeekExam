@@ -15,6 +15,9 @@ const routes = [
   { path: '/admin/tests/:id/results', component: () => import('./views/admin/TestResults.vue'), meta: { auth: true, role: 'teacher' } },
   { path: '/admin/tests/:id/question-review', component: () => import('./views/admin/TestQuestionReviewPage.vue'), meta: { auth: true, role: 'teacher' } },
   { path: '/admin/attempts/:id', component: () => import('./views/admin/AttemptDetail.vue'), meta: { auth: true, role: 'teacher' } },
+  { path: '/admin/attempts/:id/recording', name: 'attempt-recording',
+    component: () => import('./components/ScreenRecordingPlayer.vue'),
+    props: route => ({ attemptId: route.params.id }), meta: { auth: true, role: 'teacher', scrollHeader: true } },
 ]
 
 const router = createRouter({ history: createWebHistory(), routes })

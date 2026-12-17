@@ -76,7 +76,7 @@ async function retry() {
 }
 async function finish() {
   if (!confirm('Завершить тест? Несохранённые в этой вкладке изменения останутся в черновике.')) return
-  try { await api.finishAttempt(props.attemptId); ready.value = true; emit('finished', {}) }
+  try { await screenCapture.flush(); await api.finishAttempt(props.attemptId); ready.value = true; emit('finished', {}) }
   catch (e) { error.value = e.response?.data?.error || 'Не удалось завершить тест.' }
 }
 function captureChanged() {

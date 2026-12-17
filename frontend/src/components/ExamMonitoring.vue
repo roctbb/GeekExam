@@ -30,7 +30,7 @@
         <div v-if="strictMode" class="form-check mb-2">
           <input id="monitor-record-screen" v-model="recordScreen" type="checkbox" class="form-check-input" :disabled="saving" @change="dirty = true">
           <label class="form-check-label" for="monitor-record-screen">Требовать запись полного экрана</label>
-          <p class="form-text mb-0">Для записи рекомендуем Chrome или Edge на компьютере. Перед началом ученик подтверждает сеть и выбирает «Весь экран». Без звука, кадр раз в 3 секунды. Хранение — 90 дней.</p>
+          <p class="form-text mb-0">Для записи рекомендуем Chrome или Edge на компьютере. Ученик подтверждает сеть и выбирает «Весь экран». Без звука, до 2 кадров в секунду. При медленной связи частота снижается. Хранение — 90 дней.</p>
         </div>
         <div class="form-check mb-2">
           <input id="monitor-require-guard" v-model="requireGuard" type="checkbox" class="form-check-input" :disabled="saving || strictMode" @change="changeGuardRequirement">

@@ -20,7 +20,10 @@ export function recordingTimeline(data) {
     if (offset(frames[0].at) > 0) gaps.push(segment(0,offset(frames[0].at),'gap'))
     for (let i=0; i<frames.length; i++) {
       const last = offset(frames[i].at), next = i+1 < frames.length ? offset(frames[i+1].at) : duration
-      if (next-last > interval*2) gaps.push(segment(last+interval,next,'gap'))
+      if (frames[i].video_ms) {
+        const until = last + frames[i].video_ms/1000
+        if (next-until > 1) gaps.push(segment(until,next,'gap'))
+      } else if (next-last > interval*2) gaps.push(segment(last+interval,next,'gap'))
     }
   } else gaps.push(segment(0,duration,'gap'))
   const merged = []
@@ -33,13 +36,17 @@ export function recordingTimeline(data) {
   return {start,duration,gaps:merged,segments:[...pauses,...network,...merged].filter(s=>s.end>s.start)}
 }
 
-export function frameAt(frames, at) {
+export function frameIndexAt(frames, at) {
   let low=0, high=frames.length-1, found=-1
   while (low<=high) {
     const mid=(low+high)>>1
     if (milliseconds(frames[mid].at)<=at) {found=mid;low=mid+1} else high=mid-1
   }
-  return found < 0 ? null : frames[found]
+  return found
+}
+
+export function frameAt(frames, at) {
+  return frames[frameIndexAt(frames, at)] || null
 }
 
 export function isRecordingGap(timeline, seconds) {

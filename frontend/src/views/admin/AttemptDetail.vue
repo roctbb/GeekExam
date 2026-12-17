@@ -5,13 +5,16 @@
     <div class="ge-page-header">
       <h4>{{ attempt.test_title }} — {{ attempt.user_name }}</h4>
       <div class="d-flex gap-2 align-items-center flex-wrap justify-content-end">
+        <RouterLink v-if="attempt.recording_required" class="btn btn-sm btn-outline-primary"
+          :to="{ name: 'attempt-recording', params: { id: attempt.id } }" target="_blank" rel="noopener">
+          <AppIcon name="play" />Запись экрана<span class="visually-hidden"> (в новой вкладке)</span>
+        </RouterLink>
         <IconAction icon="retry" label="Перепроверить всю работу" :disabled="!canRecheckAttempt" :busy="recheckingAll" @click="recheckAll" />
         <span class="ge-score">{{ attempt.total_points ?? '—' }} / {{ attempt.max_points }}</span>
         <IconAction icon="delete" label="Удалить" tone="danger" :busy="deleting" @click="del" />
       </div>
     </div>
 
-    <ScreenRecordingPlayer v-if="attempt.recording_required" :attempt-id="attempt.id" />
     <div v-if="attempt.topic_summary?.length" class="card mb-3">
       <div class="card-header">Темы</div>
       <div class="card-body p-0">
@@ -123,7 +126,6 @@ import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { io } from 'socket.io-client'
 import api from '../../api'
-import ScreenRecordingPlayer from '../../components/ScreenRecordingPlayer.vue'
 import SubmissionAnswer from '../../components/SubmissionAnswer.vue'
 import ExecutionResult from '../../components/ExecutionResult.vue'
 import { createLiveRefresh } from '../../utils/liveRefresh'

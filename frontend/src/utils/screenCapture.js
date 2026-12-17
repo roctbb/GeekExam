@@ -1,4 +1,6 @@
-// Exactly one frame in flight, no offline media queue and no base64 expansion.
+import { recordVideo } from './screenVideo.js'
+
+// Exactly one upload in flight, no offline media queue and no base64 expansion.
 export const FRAME_INTERVAL = 3000
 export const FRAME_MAX_BYTES = 64 * 1024
 const UNKNOWN_SURFACE = 'Браузер не может подтвердить, что выбран весь экран. Откройте тест в Chrome или Edge на этом компьютере.'
@@ -31,12 +33,14 @@ export async function encodeFrame(video, canvas, maxBytes = FRAME_MAX_BYTES) {
 export function createScreenCapture({ media = () => navigator.mediaDevices, makeVideo = () => document.createElement('video'),
   makeCanvas = () => document.createElement('canvas'), schedule = setTimeout, cancel = clearTimeout,
   now = () => performance.now(), random = Math.random } = {}) {
-  let transport, stream, video, canvas, timer, uploading, generation = 0, lastAck = 0
+  let transport, stream, video, canvas, timer, uploading, clips, generation = 0, lastAck = 0
   const state = { phase: 'idle', id: '', token: '', error: '' }
   function changed() { globalThis.window?.dispatchEvent(new CustomEvent('geekexam:screen-state')) }
   function clear() {
     generation++
     cancel(timer)
+    clips?.dispose()
+    clips = null
     stream?.getTracks().forEach(track => track.stop())
     if (video) video.srcObject = null
     stream = video = canvas = null
@@ -52,15 +56,17 @@ export function createScreenCapture({ media = () => navigator.mediaDevices, make
     if (epoch !== generation || track?.readyState !== 'live' || track.muted) throw Error('Демонстрация полного экрана остановлена.')
     requireMonitor(track)
   }
-  async function send(epoch, prepare) {
+  async function send(epoch, prepare, clip = null) {
     checkTrack(epoch)
-    const blob = await encodeFrame(video, canvas)
+    const blob = clip || await encodeFrame(video, canvas)
     checkTrack(epoch)
+    let profile
     // Reserve the Guard restriction only after a usable full-screen frame exists.
     if (prepare) {
       const session = await prepare(() => checkTrack(epoch))
       checkTrack(epoch)
       state.id = session.id; state.token = session.token
+      profile = session.video
     }
     if (uploading) {
       await uploading.catch(() => {})
@@ -70,23 +76,27 @@ export function createScreenCapture({ media = () => navigator.mediaDevices, make
     try { await uploading } finally { uploading = null }
     checkTrack(epoch)
     lastAck = now(); state.phase = 'recording'; state.error = ''; changed()
+    return profile
+  }
+  function failed(epoch, error) {
+    if (epoch !== generation) return
+    state.error = error.response?.data?.error || 'Запись не принимается сервером. Проверьте подключение.'
+    if (now()-lastAck >= 20000) state.phase = 'retrying'
+    changed()
+  }
+  function scheduleStill(epoch) {
+    if (epoch === generation) timer = schedule(() => loop(epoch), FRAME_INTERVAL + random()*400)
   }
   async function loop(epoch) {
     if (epoch !== generation) return
-    try { await send(epoch) } catch (error) {
-      if (epoch !== generation) return
-      state.error = error.response?.data?.error || 'Кадры не принимаются сервером. Проверьте подключение.'
-      if (now()-lastAck >= 20000) state.phase = 'retrying'
-      changed()
-    }
-    // Measure from completion: slow connections cannot accumulate uploads.
-    if (epoch === generation) timer = schedule(() => loop(epoch), FRAME_INTERVAL + random()*400)
+    try { await send(epoch) } catch (error) { failed(epoch, error) }
+    scheduleStill(epoch)
   }
   return {
     state,
     configure(value) { transport = value },
     ready() { return state.phase === 'recording' && now()-lastAck < 20000 },
-    async start({ id = '', token = '', prepare }) {
+    async start({ id = '', token = '', prepare, video: suppliedProfile }) {
       clear()
       Object.assign(state, { id, token, phase: 'requesting', error: '' }); changed()
       const epoch = generation
@@ -95,7 +105,7 @@ export function createScreenCapture({ media = () => navigator.mediaDevices, make
         const unsupported = captureSupportError(devices)
         if (unsupported) throw Error(unsupported)
         // Called directly from the permission button, before any network await.
-        const selected = await devices.getDisplayMedia({ video: { displaySurface: 'monitor', frameRate: 1 },
+        const selected = await devices.getDisplayMedia({ video: { displaySurface: 'monitor', frameRate: { ideal: 2, max: 2 } },
           audio: false, surfaceSwitching: 'exclude', monitorTypeSurfaces: 'include' })
         if (epoch !== generation) { selected.getTracks().forEach(track => track.stop()); throw Error('Запрос записи отменён.') }
         stream = selected
@@ -108,8 +118,15 @@ export function createScreenCapture({ media = () => navigator.mediaDevices, make
         await video.play()
         checkTrack(epoch)
         canvas = makeCanvas()
-        await send(epoch, prepare)
-        timer = schedule(() => loop(epoch), FRAME_INTERVAL + random()*400)
+        const profile = await send(epoch, prepare) || suppliedProfile
+        if (profile?.codec === 'vp9') {
+          clips = recordVideo({ video, check: () => {
+            try { checkTrack(epoch) } catch (error) { interrupted(); throw error }
+          }, makeCanvas, schedule, cancel, now,
+            deliver: blob => send(epoch, null, blob), failed: error => failed(epoch, error),
+            fallback: () => scheduleStill(epoch) })
+        }
+        if (!clips) scheduleStill(epoch)
       } catch (error) {
         if (epoch !== generation) throw error
         clear(); state.phase = 'stopped'
@@ -121,6 +138,15 @@ export function createScreenCapture({ media = () => navigator.mediaDevices, make
       }
     },
     stop,
+    async flush() {
+      if (!clips) return
+      // Finalizing saved answers must not depend on network or encoder health.
+      let timeout
+      try {
+        await Promise.race([clips.flush(), new Promise(resolve => { timeout = schedule(resolve, 1500) })])
+      } catch { /* The last acknowledged media remains available. */ }
+      finally { cancel(timeout) }
+    },
     dispose() { clear(); state.phase = 'idle'; state.id = state.token = ''; changed() },
   }
 }

@@ -25,6 +25,7 @@ class ScreenFrame(db.Model):
     id = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid4()))
     session_id = db.Column(db.String(36), db.ForeignKey('screen_sessions.id', ondelete='CASCADE'), nullable=False, index=True)
     received_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    video_ms = db.Column(db.Integer)  # NULL denotes a standalone WebP.
     size = db.Column(db.Integer, nullable=False)
     uploaded = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false(), index=True)
 
