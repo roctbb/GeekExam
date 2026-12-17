@@ -25,7 +25,7 @@ api.interceptors.response.use(response => {
     return { ...response, status: 200, data: structuredClone(cached.data) }
   }
   const etag = response.headers?.etag
-  if (response.config.method === 'get' && etag && response.data && typeof response.data === 'object' && !(response.data instanceof Blob)) {
+  if (!response.config.skipSnapshot && response.config.method === 'get' && etag && response.data && typeof response.data === 'object' && !(response.data instanceof Blob)) {
     if (snapshots.size >= 24) snapshots.delete(snapshots.keys().next().value)
     snapshots.set(key, { etag, data: structuredClone(response.data) })
   }
@@ -76,6 +76,8 @@ export default {
   moveTestToGroup: (id, groupId) => api.put(`/tests/${id}/group`, { group_id: groupId }),
   createTest: (data) => api.post('/tests', data),
   getTest: (id) => api.get(`/tests/${id}`),
+  editor: id => api.get(`/tests/${id}`, { params: { view: 'editor' } }),
+  questionConfig: (id, qid) => api.get(`/tests/${id}/questions/${qid}/config`, { skipSnapshot: true }),
   getTestPreview: id => api.get(`/tests/${id}`, { params: { view: 'preview' } }),
   getTestOverview: (id) => api.get(`/tests/${id}`, { params: { view: 'overview' } }),
   updateTest: (id, data) => api.put(`/tests/${id}`, data),

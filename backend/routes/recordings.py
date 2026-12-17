@@ -4,7 +4,7 @@ from auth import api_login_required, teacher_required, current_user_id
 from models import db, Test, Attempt
 from presence_models import PresenceConfig, PresenceEvent
 from recording_models import ScreenSession, ScreenFrame, PauseAction
-from attempt_pauses import timing, apply_pause
+from attempt_pauses import timing, apply_pause, close_pause_intervals
 from time_utils import utc_iso
 import guard_admission as guard
 import screen_recording as screen
@@ -110,16 +110,22 @@ def pause(test_id, attempt_id=None):
         mark_locked_attempt_finished(a, at)
     if attempt_id is None:
         test.attempts_paused = data['paused']
+    closing = []
     for attempt in attempts:
-        apply_pause(attempt, current_user_id(), 'student' if attempt_id else 'classroom', data['paused'], at)
+        apply_pause(attempt, current_user_id(), 'student' if attempt_id else 'classroom', data['paused'], at, closing)
+    close_pause_intervals(closing, at)
+    # Capture identifiers before commit expires ORM objects.
+    classroom_paused = test.attempts_paused
+    finished = [(a.id, a.finished_at) for a in expired]
+    changes = [(a.id, a.user_id) for a in attempts if not a.finished_at]
     db.session.commit()
     release_restrictions(handles)
-    for a in expired:
-        publish_attempt_finished(a.id, a.finished_at)
-    from socket_events import publish_attempt_change
-    for a in attempts:
-        publish_attempt_change(a)
-    return jsonify(ok=True, classroom_paused=test.attempts_paused)
+    for aid, finished_at in finished:
+        publish_attempt_finished(aid, finished_at)
+    from socket_events import publish_list_change
+    for index, (aid, user_id) in enumerate(changes):
+        publish_list_change(aid, user_id, test_id if index == 0 else None)
+    return jsonify(ok=True, classroom_paused=classroom_paused)
 
 
 @recordings_bp.post('/api/tests/<int:test_id>/pause')

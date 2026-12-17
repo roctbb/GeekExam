@@ -545,3 +545,80 @@ def test_video_migration_preserves_old_stills_and_blocks_lossy_downgrade():
             connection.exec_driver_sql('DELETE FROM screen_frames WHERE id=2')
             migration.downgrade()
             assert connection.exec_driver_sql('SELECT * FROM screen_frames').one() == (1,)
+
+
+def test_hot_reads_skip_private_fixtures_and_keep_references_staff_only(platform):
+    from sqlalchemy import event
+    from execution_models import ExecutionTaskFile
+    with platform.app.app_context():
+        engine = db.engine
+        test = db.session.get(Test, 1)
+        test.source_json = 'LARGE TEST' * 10000
+        question = db.session.get(Question, 1)
+        question.check_config = {'answer': 'Staff only', 'private_instructions': 'PRIVATE' * 1000}
+        attempt = db.session.get(Attempt, 1)
+        for i in range(2, 15):
+            q = Question(id=i, variant=question.variant, title=f'Q{i}', type='code_input', max_points=5,
+                         check_type='docker', check_config={'lang': 'python', 'tests': [{'input': 'HIDDEN' * 1000}]})
+            db.session.add(Answer(attempt=attempt, question=q))
+        db.session.add(ExecutionTaskFile(id='public', question_id=question.id, name='test.txt', is_public=True,
+            created_at=attempt.started_at, artifact={'bytes': 5}))
+        db.session.commit()
+    queries = []
+    def capture(conn, cursor, statement, params, context, many):
+        queries.append(statement)
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        for actor, url in [(platform.student, '/api/my-attempts'), (platform.student, '/api/attempts/1/control'),
+                           (platform.teacher, '/api/attempts/1/recording'), (platform.student, '/api/attempts/1')]:
+            response = actor.get(url)
+            assert response.status_code == 200 and 'HIDDEN' not in response.text and 'Staff only' not in response.text
+        assert not any('source_json' in sql or 'questions.check_config' in sql for sql in queries)
+        assert sum('answers.credited_check' in sql for sql in queries) == 1
+        data = response.json
+        items = {q['id']: q for q in data['questions']}
+        assert 'files_url' in items[1] and 'files_url' not in items[2]
+        assert items[2]['submission_config']['lang'] == 'python'
+        headers = {'X-Attempt-Revision': data['revision']}
+        assert platform.student.get('/api/attempts/1', headers=headers).json['unchanged']
+        with platform.app.app_context():
+            answer = db.session.get(Answer, 1)
+            answer.value_revision += 1
+            db.session.commit()
+        assert 'questions' in platform.student.get('/api/attempts/1', headers=headers).json
+        staff_view = platform.teacher.get('/api/attempts/1')
+        assert 'Staff only' in staff_view.text and 'PRIVATE' not in staff_view.text and 'HIDDEN' not in staff_view.text
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+
+
+def test_classroom_status_and_pause_batch_device_and_event_queries(platform):
+    from sqlalchemy import event
+    from presence_service import snapshot
+    with platform.app.app_context():
+        engine = db.engine
+        db.session.add_all([User(id=uid, name=str(uid), role='student') for uid in range(4, 32)])
+        db.session.flush()
+        for uid in range(3, 32):
+            db.session.add(Attempt(test_id=1, variant_id=1, user_id=uid, max_points=5))
+        db.session.commit()
+    queries = []
+    def capture(conn, cursor, statement, params, context, many):
+        queries.append(statement)
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        with platform.app.app_context():
+            assert len(snapshot(db.session.get(Test, 1))['attempts']) == 30
+            assert sum('FROM presence_clients' in sql for sql in queries) == 1
+        for paused in [True, False]:
+            queries.clear()
+            with patch('socket_events.publish_list_change') as notify, patch('attempt_lifecycle.release_restrictions'):
+                response = platform.teacher.post('/api/tests/1/pause', json={'paused': paused})
+            assert response.status_code == 200
+            assert notify.call_count == 30 and sum(call.args[2] == 1 for call in notify.call_args_list) == 1
+            assert len([sql for sql in queries if sql.lstrip().startswith('SELECT')]) < 8
+        with platform.app.app_context():
+            assert PresenceEvent.query.filter_by(kind='attempt_paused').count() == 30
+            assert PresenceEvent.query.filter_by(kind='attempt_paused', ended_at=None).count() == 0
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)

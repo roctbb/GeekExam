@@ -36,7 +36,7 @@
       <h6 class="fw-bold mb-2">{{ v.title }}</h6>
       <div class="table-responsive">
         <table class="table table-sm table-bordered align-middle">
-          <thead><tr><th style="width:50px">#</th><th>Вопрос</th><th>Тип</th><th>Проверка</th><th style="width:70px">Баллы</th></tr></thead>
+          <thead><tr><th class="text-center" style="width:50px">#</th><th>Вопрос</th><th>Тип</th><th>Проверка</th><th class="text-center" style="width:70px">Баллы</th></tr></thead>
           <tbody>
             <tr v-for="q in v.questions" :key="q.id">
               <td class="text-center">{{ q.order + 1 }}</td>

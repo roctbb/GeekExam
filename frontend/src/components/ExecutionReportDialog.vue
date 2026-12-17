@@ -1,7 +1,7 @@
 <template>
   <dialog ref="dialog" class="execution-dialog" :aria-labelledby="titleId" @cancel.prevent="$emit('close')" @click="backdrop">
     <header>
-      <div><h5 :id="titleId">{{ number ? `Проверка №${number}` : 'Публичные тесты' }}</h5><p v-if="run?.created_at">{{ new Date(run.created_at).toLocaleString('ru-RU') }}</p></div>
+      <div><h5 :id="titleId">{{ number ? `Проверка №${number}` : initialTab === 'public' ? 'Публичные тесты' : 'Отчёт о проверке' }}</h5><p v-if="run?.created_at">{{ new Date(run.created_at).toLocaleString('ru-RU') }}</p></div>
       <button type="button" class="report-close" aria-label="Закрыть отчёт" title="Закрыть отчёт" @click="$emit('close')"><AppIcon name="close" /></button>
     </header>
     <div class="report-body">

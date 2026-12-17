@@ -5,8 +5,8 @@ from uuid import uuid4
 from execution_models import ExecutionTaskFile
 from flask import Blueprint, jsonify, request
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import defer, joinedload, selectinload, load_only
-from models import db, Test, TestGroup, Variant, Question, Attempt
+from sqlalchemy.orm import defer, joinedload, selectinload, load_only, undefer
+from models import db, Test, TestGroup, Variant, Question, Attempt, SUBMISSION_KEYS, User
 from auth import teacher_required, current_user_id
 from validation import validate_test_payload, validate_test_instructions
 from attempt_lifecycle import release_restrictions, restriction_ids, mark_locked_attempt_finished, publish_attempt_finished
@@ -330,45 +330,26 @@ def _preview_test(test_id):
         load_only(Test.id, Test.title, Test.instructions, Test.time_limit),
         selectinload(Test.variants.and_(Variant.archived.is_(False))).load_only(
             Variant.id, Variant.test_id, Variant.title, Variant.order, Variant.archived,
-        ).selectinload(Variant.questions).load_only(*(getattr(Question, field) for field in fields)),
+        ).selectinload(Variant.questions).load_only(Question.delivery_config, *(getattr(Question, field) for field in fields)),
     ).get_or_404(test_id)
     variants = test.current_variants
-    keys = ('lang', 'allowed_languages', 'submission_modes', 'allowed_extensions',
-            'entrypoint', 'max_files', 'max_file_bytes', 'max_total_bytes')
-    configurations = {}
-    if variants:
-        variant_ids = [variant.id for variant in variants]
-        if db.engine.dialect.name == 'postgresql':
-            from sqlalchemy.dialects.postgresql import JSONB
-            # Parse each configuration once inside PostgreSQL and return only UI settings.
-            # Large IO fixtures, checker code and private grading material stay in the DB.
-            config = db.func.nullif(db.cast(Question.check_config, JSONB), db.cast('null', JSONB))
-            entries = db.func.jsonb_each(config).table_valued('key', 'value').lateral()
-            query = db.select(Question.id, db.func.jsonb_object_agg(entries.c.key, entries.c.value)).select_from(
-                Question).join(entries, db.true()).where(Question.variant_id.in_(variant_ids),
-                    db.or_(Question.check_type.in_(('ai', 'docker', 'tests_then_ai', 'manual')), Question.type == 'code_input'),
-                    entries.c.key.in_(keys)).group_by(Question.id)
-            configurations = dict(db.session.execute(query).all())
-        else:
-            rows = db.session.execute(db.select(Question.id, *(Question.check_config[key] for key in keys)).where(
-                Question.variant_id.in_(variant_ids)))
-            configurations = {row[0]: {key: value for key, value in zip(keys, row[1:]) if value is not None} for row in rows}
     from executor_validation import default_language
     result = dict(id=test.id, title=test.title, instructions=test.instructions, time_limit=test.time_limit, variants=[])
     for variant in variants:
         questions = []
         for question in variant.questions:
+            small = question.delivery_config or {}
             item = {field: getattr(question, field) for field in fields}
             if question.check_type in ('ai', 'docker', 'tests_then_ai', 'manual'):
-                config = configurations.get(question.id, {})
+                config = {k: small[k] for k in SUBMISSION_KEYS if k in small}
                 config.setdefault('lang', default_language(question.check_type, config, question.ui_config))
                 config.setdefault('allowed_languages', [config['lang']])
                 config.setdefault('submission_modes', ['files', 'code', 'project', 'repository'] if question.type in (
                     'code_input', 'interactive') else ['text', 'files'])
                 item['submission_config'] = config
                 item['files_url'] = f'/api/preview/questions/{question.id}/files'
-            elif question.type == 'code_input' and configurations.get(question.id, {}).get('lang'):
-                item['check_config'] = {'lang': configurations[question.id]['lang']}
+            elif question.type == 'code_input' and small.get('lang'):
+                item['check_config'] = {'lang': small['lang']}
             questions.append(item)
         result['variants'].append(dict(id=variant.id, title=variant.title, questions=questions))
     return result
@@ -379,6 +360,17 @@ def _preview_test(test_id):
 def get_test(test_id):
     if request.args.get('view') == 'preview':
         return jsonify(_preview_test(test_id))
+    if request.args.get('view') == 'editor':
+        test = Test.query.options(selectinload(Test.variants.and_(Variant.archived.is_(False)))
+                                  .selectinload(Variant.questions)).get_or_404(test_id)
+        count = db.session.scalar(db.select(db.func.count(Attempt.id)).where(Attempt.test_id == test_id))
+        result = _test_to_dict(test, counts=(len(test.current_variants), count))
+        result['editor_revision'] = utc_iso(test.updated_at)
+        result['variants'] = [dict(id=v.id, title=v.title, questions=[
+            dict(id=q.id, type=q.type, title=q.title, max_points=q.max_points, body=q.body,
+                 check_type=q.check_type, ui_config=q.ui_config, allow_intermediate_check=q.allow_intermediate_check)
+            for q in v.questions]) for v in test.current_variants]
+        return jsonify(result)
     if request.args.get('view') == 'overview':
         test = Test.query.options(
             defer(Test.source_json),
@@ -406,14 +398,52 @@ def get_test(test_id):
             for variant in variants
         ]
         return jsonify(result)
-    test = Test.query.get_or_404(test_id)
+    test = Test.query.options(undefer(Test.source_json), selectinload(Test.variants)
+                              .selectinload(Variant.questions).undefer(Question.check_config)).get_or_404(test_id)
     return jsonify(_test_to_dict(test, include_variants=True))
+
+
+@tests_bp.get('/api/tests/<int:test_id>/questions/<int:question_id>/config')
+@teacher_required
+def get_question_config(test_id, question_id):
+    row = db.session.execute(db.select(Question.check_config, Test.updated_at).select_from(Question)
+                         .join(Variant, Variant.id == Question.variant_id).join(Test, Test.id == Variant.test_id)
+                         .where(Question.id == question_id, Test.id == test_id, Variant.archived.is_(False))).one_or_none()
+    if row is None:
+        return jsonify(error='Вопрос недоступен. Обновите редактор.'), 404
+    return jsonify(check_config=row.check_config, editor_revision=utc_iso(row.updated_at))
+
+
+def validate_editor_shape(data):
+    variants = data.get('variants')
+    if not isinstance(variants, list) or not all(isinstance(v, dict) and isinstance(v.get('questions'), list)
+            and all(isinstance(q, dict) for q in v['questions']) for v in variants):
+        raise ValueError('Некорректная структура вариантов.')
+
+
+def restore_editor_configs(test, data):
+    # The editor only sends configs it actually changed. Resolve references
+    # inside the same locked test revision, never across tests or archives.
+    if 'editor_revision' not in data:
+        return
+    if data.pop('editor_revision') != utc_iso(test.updated_at):
+        raise ValueError('Тест изменился. Обновите редактор перед сохранением.')
+    configs = {q.id: q.check_config for v in test.current_variants for q in v.questions}
+    for variant in data.get('variants', []):
+        for question in variant.get('questions', []):
+            if 'check_config' in question:
+                continue
+            if type(question.get('id')) is not int or question['id'] not in configs:
+                raise ValueError('Вопрос изменился. Обновите редактор.')
+            question['check_config'] = configs[question['id']]
 
 
 @tests_bp.route('/api/tests/<int:test_id>', methods=['PUT'])
 @teacher_required
 def update_test(test_id):
-    test = Test.query.filter_by(id=test_id).with_for_update().first_or_404()
+    test = Test.query.options(selectinload(Test.variants.and_(Variant.archived.is_(False)))
+                              .selectinload(Variant.questions).undefer(Question.check_config))\
+        .filter_by(id=test_id).with_for_update().first_or_404()
     data = request.get_json()
     if data is None:
         return jsonify({'error': 'JSON required'}), 400
@@ -424,10 +454,14 @@ def update_test(test_id):
 
     has_attempts = Attempt.query.filter_by(test_id=test.id).first() is not None
     try:
+        if 'editor_revision' in data:
+            validate_editor_shape(data)
+            restore_editor_configs(test, data)
         if has_attempts:
             _update_existing_test_payload(data, test)
         else:
             _parse_and_create_test(data, test=test)
+        test.updated_at = datetime.utcnow()
         db.session.commit()
         return jsonify(_test_to_dict(test))
     except (ValueError, KeyError) as e:
@@ -446,6 +480,8 @@ def update_test_params(test_id):
     if conflict:
         return conflict
 
+    if 'editor_revision' in data and data['editor_revision'] != utc_iso(test.updated_at):
+        return jsonify(error='Тест изменился. Обновите редактор перед сохранением.'), 409
     title = (data.get('title') or '').strip()
     if not title:
         return jsonify({'error': 'Название теста не может быть пустым'}), 422
@@ -468,7 +504,7 @@ def update_test_params(test_id):
     _sync_source_params(test)
 
     db.session.commit()
-    return jsonify(_test_to_dict(test))
+    return jsonify(**_test_to_dict(test), editor_revision=utc_iso(test.updated_at))
 
 
 @tests_bp.route('/api/tests/<int:test_id>/extend-time', methods=['POST'])
@@ -562,7 +598,8 @@ def set_test_code(test_id):
 
 def _test_attempts(test_id):
     attempts = Attempt.query.filter_by(test_id=test_id).options(
-        joinedload(Attempt.user), joinedload(Attempt.variant),
+        joinedload(Attempt.user).load_only(User.name), joinedload(Attempt.variant).load_only(Variant.title),
+        joinedload(Attempt.test).load_only(Test.attempts_paused),
     ).all()
     return [
         {

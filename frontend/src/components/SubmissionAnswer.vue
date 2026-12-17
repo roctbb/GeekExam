@@ -1,6 +1,9 @@
 <template>
   <div>
     <div v-if="error" class="alert alert-danger" role="alert">{{ error }}</div>
+    <button v-if="readonly && (question.files_url || missingNames) && !filesLoaded" type="button" class="btn btn-sm btn-outline-secondary mb-2"
+      :disabled="filesLoading" @click="loadFiles">{{ filesLoading ? 'Загрузка…' : question.files_url ? 'Материалы задания' : 'Показать имена файлов' }}</button>
+    <p v-if="readonly && question.files_url && filesLoaded && !materials.length" class="small text-muted">Дополнительных материалов нет.</p>
     <div v-if="materials.length" class="mb-3"><strong class="small">Материалы задания</strong>
       <div v-for="file in materials" :key="file.id"><AttemptDownload :url="file.download_url" :filename="file.path">{{ file.path }}</AttemptDownload><span class="text-muted small" v-if="file.read_only"> · только чтение</span></div>
     </div>
@@ -18,13 +21,15 @@
         <label v-if="mode === 'text' || mode === 'files'" class="d-block mb-3">{{ mode === 'text' ? 'Ваш ответ' : 'Пояснение к работе' }}
           <textarea class="form-control mt-1" :rows="mode === 'text' ? 6 : 3" :value="value.text || ''" @input="patch({text:$event.target.value})" />
         </label>
-        <CodeEditor v-if="mode === 'code'" :readonly="readonly" :model-value="value.code ?? question.ui_config?.starter_code ?? ''" :language="language" label="Код решения" @update:model-value="patch({code:$event,lang:language,mode:'code'})" />
+        <pre v-if="mode === 'code' && readonly" class="ge-code mt-1">{{ value.code || '—' }}</pre>
+        <CodeEditor v-else-if="mode === 'code'" :readonly="readonly" :model-value="value.code ?? question.ui_config?.starter_code ?? ''" :language="language" label="Код решения" @update:model-value="patch({code:$event,lang:language,mode:'code'})" />
         <div v-if="mode === 'project'">
           <div v-for="(file,index) in editorFiles" :key="index" class="mb-3">
-            <div class="d-flex gap-2 mb-2"><input class="form-control" aria-label="Путь файла" :value="file.path" @input="editFile(index,{path:$event.target.value})" /><IconAction icon="delete" :label="file.path ? `Убрать файл ${file.path}` : 'Убрать файл'" tone="danger" @click="removeEditor(index)" /></div>
-            <CodeEditor :readonly="readonly" :model-value="file.content" :language="language" :label="file.path || 'Файл кода'" @update:model-value="editFile(index,{content:$event})" />
+            <div class="d-flex gap-2 mb-2"><input class="form-control" aria-label="Путь файла" :value="file.path" @input="editFile(index,{path:$event.target.value})" /><IconAction v-if="!readonly" icon="delete" :label="file.path ? `Убрать файл ${file.path}` : 'Убрать файл'" tone="danger" @click="removeEditor(index)" /></div>
+            <pre v-if="readonly" class="ge-code">{{ file.content }}</pre>
+            <CodeEditor v-else :model-value="file.content" :language="language" :label="file.path || 'Файл кода'" @update:model-value="editFile(index,{content:$event})" />
           </div>
-          <button type="button" class="btn btn-outline-secondary btn-sm" @click="addEditor">Добавить файл кода</button>
+          <button v-if="!readonly" type="button" class="btn btn-outline-secondary btn-sm" @click="addEditor">Добавить файл кода</button>
         </div>
         <div v-if="['files','project','text'].includes(mode)" class="mt-3">
           <label v-if="!readonly" class="d-block">Добавить файлы<input class="form-control mt-1" type="file" multiple :accept="config.allowed_extensions?.map(ext=>'.'+ext).join(',')" @change="upload" /></label>
@@ -45,7 +50,8 @@
 import {computed,onMounted,onBeforeUnmount,ref} from 'vue'
 import api from '../api'
 import AttemptDownload from './AttemptDownload.vue'
-import CodeEditor from './CodeEditor.vue'
+import { defineAsyncComponent } from 'vue'
+const CodeEditor = defineAsyncComponent(() => import('./CodeEditor.vue'))
 import CheckResult from './CheckResult.vue'
 import {allowedSubmissionModes,submissionMode} from '../utils/submissionDraft'
 const props=defineProps({question:Object,modelValue:Object,answerId:Number,readonly:Boolean,checkResult:Object,preview:Boolean})
@@ -81,10 +87,25 @@ async function upload(event){
     if(!disposed && added.length){const names=new Set(added.map(file=>file.path));patch({files:[...(value.value.files || []).filter(file=>!names.has(file.path)),...added]})}
   }
 }
-onMounted(async()=>{
-  try{if(props.answerId || props.preview){const {data}=await (props.preview ? api.previewFiles() : api.answerFiles(props.answerId));if(!disposed)uploads.value=Object.fromEntries(data.items.map(file=>[file.id,file]))}
-    if(props.question.files_url){const {data}=await api.taskFiles(props.question.files_url);if(!disposed)materials.value=data.items}
-  }catch{if(!disposed)error.value='Не удалось загрузить список материалов и файлов. Обновите страницу.'}
-})
+const missingNames = computed(() => selectedFiles.value.some(file => !file.path))
+const filesLoaded=ref(false), filesLoading=ref(false)
+async function loadFiles() {
+  if (filesLoading.value || filesLoaded.value) return
+  filesLoading.value = true
+  error.value = ''
+  try {
+    const [names, task] = await Promise.all([
+      missingNames.value && (props.answerId || props.preview) ? (props.preview ? api.previewFiles() : api.answerFiles(props.answerId)) : null,
+      props.question.files_url ? api.taskFiles(props.question.files_url) : null,
+    ])
+    if (disposed) return
+    if (names) uploads.value = Object.fromEntries(names.data.items.map(file => [file.id, file]))
+    materials.value = task?.data.items || []
+    filesLoaded.value = true
+  } catch {
+    if (!disposed) error.value = 'Не удалось загрузить список материалов и файлов. Обновите страницу.'
+  } finally { filesLoading.value = false }
+}
+onMounted(() => { if (!props.readonly) loadFiles() })
 onBeforeUnmount(()=>{disposed=true;emit('uploading',false)})
 </script>

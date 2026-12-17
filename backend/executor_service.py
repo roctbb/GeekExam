@@ -223,6 +223,11 @@ def execution_links(attempt_id, user_id, answers=None):
         if run_id:
             links.append(dict(answer_id=answer.id, question_id=answer.question_id, execution_id=run_id,
                               subscription=transport.subscription(run_id, user_id)))
+    if links:
+        states = dict(db.session.execute(db.select(ExecutionRun.id, ExecutionRun.state).where(
+            ExecutionRun.id.in_([item['execution_id'] for item in links]))).all())
+        for item in links:
+            item['state'] = states.get(item['execution_id'])
     return links
 
 

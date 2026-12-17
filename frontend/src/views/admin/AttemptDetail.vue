@@ -51,7 +51,7 @@
         <p v-if="answer(q.id)?.best_attempt_credited" class="small text-muted">Зачтена лучшая проверенная попытка. Ниже — её ответ и результат.</p>
         <div class="mb-3">
           <strong class="small">Ответ:</strong>
-          <ExecutionResult v-if="executionId(q.id)" :answer-id="answer(q.id)?.id" :execution-id="executionId(q.id)" :check-state="answer(q.id)?.check_state" @updated="live.refresh()" />
+          <ExecutionResult v-if="executionId(q.id)" :answer-id="answer(q.id)?.id" :execution-id="executionId(q.id)" :initial-state="execution(q.id)?.state" :check-state="answer(q.id)?.check_state" @updated="live.refresh()" />
           <SubmissionAnswer v-else-if="q.submission_config" :question="q" :answer-id="answer(q.id)?.id" :model-value="answer(q.id)?.value" readonly />
           <pre v-else-if="q.type === 'code_input'" class="ge-code mt-1">{{ answer(q.id)?.value?.code || '—' }}</pre>
           <div v-else-if="q.type === 'true_false_table'" class="mt-1">
@@ -106,9 +106,9 @@
           </li></ul>
         </details>
         <!-- Grade form (manual questions, or auto-checked for teacher override) -->
-        <div v-if="attempt.finished_at && (q.check_type === 'manual' || answer(q.id)?.check_state === 'checked')" class="row g-2 align-items-center">
+        <div v-if="attempt.finished_at && (q.check_type === 'manual' || answer(q.id)?.check_state === 'checked')" class="row g-2 align-items-start grade-form">
           <div class="col-auto"><input :disabled="gradeFeedback[q.id]?.state === 'saving'" @input="delete gradeFeedback[q.id]" aria-label="Баллы" type="number" class="form-control form-control-sm" style="width:80px" :min="0" :max="q.max_points" :step="q.check_config?.score_step || 1" v-model.number="grades[q.id].points" /></div>
-          <div class="col-12 col-md"><AutoTextarea class="form-control form-control-sm" placeholder="Комментарий" aria-label="Комментарий преподавателя" v-model="grades[q.id].comment" :disabled="gradeFeedback[q.id]?.state === 'saving'" @update:model-value="delete gradeFeedback[q.id]" /></div>
+          <div class="col-12 col-md"><AutoTextarea rows="1" class="form-control form-control-sm" placeholder="Комментарий" aria-label="Комментарий преподавателя" v-model="grades[q.id].comment" :disabled="gradeFeedback[q.id]?.state === 'saving'" @update:model-value="delete gradeFeedback[q.id]" /></div>
           <div class="col-auto"><button class="btn btn-sm btn-primary" :disabled="gradeFeedback[q.id]?.state === 'saving'" @click="grade(q.id, answer(q.id).id)"><AppIcon name="save" />{{ gradeFeedback[q.id]?.state === 'saving' ? 'Сохраняется…' : 'Сохранить' }}</button></div>
           <div v-if="gradeFeedback[q.id]" class="col-12 small" role="status" :class="gradeFeedback[q.id].state === 'error' ? 'text-danger' : 'text-success'">{{ gradeFeedback[q.id].message }}</div>
         </div>
@@ -145,7 +145,8 @@ const gradeFeedback = reactive({})
 const deleting = ref(false)
 const actionError = ref('')
 
-function executionId(qid) { return attempt.value?.executions?.find(e => e.question_id === qid)?.execution_id }
+function execution(qid) { return attempt.value?.executions?.find(e => e.question_id === qid) }
+function executionId(qid) { return execution(qid)?.execution_id }
 function answer(qid) { return attempt.value?.answers?.find(a => a.question_id === qid) }
 function optionLabel(q, value) { return String(q.ui_config?.options?.find(o => o.value === value)?.label ?? value ?? '—') }
 function markdownInline(source) { return renderMarkdown(source, { inline: true }) }
@@ -258,6 +259,7 @@ function applySnapshot(data) {
 }
 
 const live = createLiveRefresh({
+  subscribeFirst: true,
   socket: io({ path: '/socket.io', transports:['websocket'], autoConnect: false }),
   room: `attempt_${route.params.id}`,
   fetchSnapshot: async () => (await api.getAttempt(route.params.id)).data,

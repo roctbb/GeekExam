@@ -145,7 +145,7 @@ def snapshot(test_id):
 @presence_bp.get('/tests/<int:test_id>/presence/settings')
 @teacher_required
 def settings(test_id):
-    db.get_or_404(Test, test_id)
+    db.first_or_404(db.select(Test.id).where(Test.id == test_id))
     return jsonify(service.settings_view(db.session.get(PresenceConfig, test_id)))
 
 

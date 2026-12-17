@@ -80,3 +80,69 @@ def test_preview_remains_staff_only_and_does_not_change_the_editor_payload(platf
     full=client.get('/api/tests/1').json
     assert full['source_json']['huge'].startswith('PRIVATE SOURCE')
     assert full['variants'][0]['questions'][0]['check_config']['tests'][0]['input'].startswith('HIDDEN FIXTURE')
+
+
+def test_editor_fetches_only_one_config_on_demand_and_checks_access(platform):
+    from request_timing import install
+    app, client = platform
+    install(app, db)
+    with app.app_context():
+        engine = db.engine
+        archived = Question.query.filter_by(title='Old private task').one().id
+    statements = []
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        response = client.get('/api/tests/1?view=editor')
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+    assert response.status_code == 200 and len(response.data) < 5000
+    assert 'api;dur=' in response.headers['Server-Timing']
+    assert f'{len(statements)} queries' in response.headers['Server-Timing']
+    assert not any('source_json' in sql or 'questions.check_config' in sql for sql in statements)
+    data = response.json
+    code = data['variants'][0]['questions'][0]
+    assert 'check_config' not in code and 'source_json' not in data and len(data['variants']) == 1
+    url = f"/api/tests/1/questions/{code['id']}/config"
+    config = client.get(url).json
+    assert config['editor_revision'] == data['editor_revision']
+    assert config['check_config']['tests'][0]['input'].startswith('HIDDEN FIXTURE')
+    assert client.get(url.replace('tests/1/', 'tests/2/')).status_code == 404
+    assert client.get(f'/api/tests/1/questions/{archived}/config').status_code == 404
+    with client.session_transaction() as session:
+        session.update(user_id=2, role='student')
+    assert client.get(url).status_code == 403
+    assert client.get('/api/tests/1?view=editor').status_code == 403
+
+
+def test_sparse_editor_save_keeps_config_and_rejects_stale_or_invalid_references(platform):
+    app, client = platform
+    with app.app_context():
+        test = ExamTest(title='Exercise', created_by=1)
+        variant = Variant(test=test, title='V')
+        question = Question(variant=variant, order=0, title='Text', type='text_input', max_points=2,
+                            check_type='exact', check_config={'answer': '42', 'score_step': 1})
+        db.session.add(question)
+        db.session.commit()
+        url = f'/api/tests/{test.id}'
+        qid = question.id
+    payload = client.get(url + '?view=editor').json
+    item = payload['variants'][0]['questions'][0]
+    item['id'] = 1
+    assert client.put(url, json=payload).status_code == 422
+    item.update(id=qid, title='Changed')
+    result = client.put(url, json=payload)
+    assert result.status_code == 200, result.text
+    assert client.put(url, json=payload).status_code in (409, 422)
+    assert client.put(url + '/params', json=payload).status_code == 409
+    with app.app_context():
+        question = db.session.get(Question, qid)
+        assert question.title == 'Changed' and question.check_config['answer'] == '42'
+        assert question.delivery_config == {'score_step': 1}
+    fresh = client.get(url + '?view=editor').json
+    fresh['variants'][0]['questions'][0]['check_config'] = {'answer': '43'}
+    assert client.put(url, json=fresh).status_code == 200
+    with app.app_context():
+        question = db.session.get(Question, qid)
+        assert question.check_config == {'answer': '43'} and question.delivery_config == {}

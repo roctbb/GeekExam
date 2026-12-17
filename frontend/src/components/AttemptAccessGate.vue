@@ -11,10 +11,12 @@
         <p v-else-if="step === 'connection'">Соединение прервано. Проверьте подключение к Wi-Fi. Повторяем проверку; черновики сохраняются в этой вкладке.</p>
         <p v-else-if="step === 'service'">Сервер пока не подтвердил готовность. Повторяем проверку. Если ожидание затянулось, сообщите преподавателю.</p>
         <p v-else>Подтверждаем условия работы перед открытием заданий…</p>
-        <button class="btn btn-primary" :disabled="busy || step === 'checking' || (step === 'screen' && !preparation)" @click="retry">{{ busy || step === 'checking' ? 'Проверяем…' : step === 'screen' ? 'Разрешить запись экрана' : 'Повторить проверку' }}</button>
       </template>
       <p v-if="error" class="text-danger mt-2 mb-0">{{ error }}</p>
-      <button v-if="info && !info.finished_at" class="btn btn-sm btn-outline-danger mt-3" @click="finish">Завершить тест с сохранёнными ответами</button>
+      <div class="d-flex flex-wrap gap-3 align-items-center mt-3">
+        <button v-if="!info?.paused || needsScreen" class="btn btn-primary" :disabled="busy || step === 'checking' || (step === 'screen' && !preparation)" @click="retry">{{ busy || step === 'checking' ? 'Проверяем…' : step === 'screen' ? 'Разрешить запись экрана' : 'Повторить проверку' }}</button>
+        <button v-if="info && !info.finished_at" class="btn btn-sm btn-outline-danger" @click="finish">Завершить тест с сохранёнными ответами</button>
+      </div>
     </div>
   </section>
 </template>

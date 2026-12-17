@@ -1,15 +1,19 @@
 <template>
   <div class="small" :class="tone">
     <strong>{{ label }}</strong>
-    <div v-if="last" class="text-muted">{{ channel === 'exam' ? 'Ответ' : 'Подтверждение' }}: {{ fmt(last) }}</div>
-    <div v-if="!stale && value?.since" class="text-muted">С {{ fmt(value.since) }}</div>
+    <div v-if="last" class="text-muted">{{ channel === 'exam' ? 'Ответ' : 'Подтверждение' }}: <time :datetime="last" :title="fmt(last)">{{ shortTime(last) }}</time></div>
+    <div v-if="!stale && value?.since" class="text-muted">С <time :datetime="value.since" :title="fmt(value.since)">{{ shortTime(value.since) }}</time></div>
     <div v-if="channel === 'exam' && value?.active_clients > 1" class="text-warning">Подключений: {{ value.active_clients }}</div>
   </div>
 </template>
 
 <script setup>
 import { computed } from 'vue'
-import { formatDateTime as fmt } from '../utils/dates'
+import { formatDateTime as fmt, parseApiDate } from '../utils/dates'
+function shortTime(value) {
+  const time = parseApiDate(value)
+  return time?.toDateString() === new Date().toDateString() ? time.toLocaleTimeString('ru-RU') : fmt(value)
+}
 const props = defineProps({ value: Object, channel: String, stale: Boolean, finished: Boolean, enabled: Boolean })
 const state = computed(() => !props.enabled ? 'disabled' : props.stale ? 'unknown' : props.value?.state || 'unknown')
 const label = computed(() => {

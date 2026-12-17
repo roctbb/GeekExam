@@ -1,6 +1,7 @@
 from time_utils import utc_iso
 from datetime import datetime, timedelta
 
+from sqlalchemy.orm import joinedload, undefer
 from models import db, Answer, Attempt
 from presence_service import finish_monitoring
 
@@ -49,9 +50,10 @@ def mark_locked_attempt_finished(attempt, now=None):
     from executor_service import submit
     from uuid import uuid4
     # The submission, its immutable task and the grading intent commit together.
-    for answer in attempt.answers:
-        if answer.check_state not in ('pending', 'checking'):
-            continue
+    pending = db.select(Answer).options(
+        joinedload(Answer.question), undefer(Answer.precheck_best), undefer(Answer.precheck_last)
+    ).where(Answer.attempt_id == attempt.id, Answer.check_state.in_(('pending', 'checking'))).order_by(Answer.id)
+    for answer in db.session.scalars(pending).all():
         q = answer.question
         from precheck_results import credit_empty
         if credit_empty(answer):
@@ -66,7 +68,7 @@ def mark_locked_attempt_finished(attempt, now=None):
                 continue
         elif q.check_type != 'manual' and not answer.check_request_id:
             from precheck_results import local_identity, reuse_on_finish
-            if reuse_on_finish(answer, local_identity(q)):
+            if answer.precheck_last and reuse_on_finish(answer, local_identity(q)):
                 continue
             answer.check_request_id = str(uuid4())
     return True

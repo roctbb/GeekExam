@@ -4,10 +4,10 @@ export async function mockPlatform(page, role = 'student') {
     ui_config: {}, allow_intermediate_check: true }
   const state = {
     user: { id: 1, name: 'Пользователь', role },
-    fail: {}, saves: [], checks: 0, finishes: 0, reads: 0, testUpdates: [], onSave: null,
+    configReads: 0, fail: {}, saves: [], checks: 0, finishes: 0, reads: 0, testUpdates: [], onSave: null,
     questionReview: [], reviewQuestions: {}, wrongAnswers: {}, roomReads: 0,
     presence: { guard_configured: true, config: { enabled: true, require_guard: false, room_id: null, version: 0 } },
-    test: { id: 1, title: 'Проверочный тест', description: '', code: 'ABC', is_active: false, time_limit: null,
+    test: { id: 1, editor_revision: 'v1', title: 'Проверочный тест', description: '', code: 'ABC', is_active: false, time_limit: null,
       attempt_count: 0, variants: [{ id: 1, title: 'Вариант 1', questions: [question] }] },
     attempt: { id: 1, test_id: 1, test_title: 'Проверочный тест', user_name: 'Ученик', variant_title: 'Вариант 1',
       started_at: '2026-10-10T12:00:00Z', finished_at: null, time_left: null, time_deadline_at: null,
@@ -98,6 +98,15 @@ export async function mockPlatform(page, role = 'student') {
       state.testUpdates.push(body)
       Object.assign(state.test, body)
       return route.fulfill({ json: state.test })
+    }
+    if (path === '/api/tests/1/questions/1/config') {
+      state.configReads++
+      return route.fulfill({ json: { editor_revision: state.test.editor_revision, check_config: question.check_config } })
+    }
+    if (path === '/api/tests/1' && new URL(request.url()).searchParams.get('view') === 'editor') {
+      const editor = structuredClone(state.test)
+      for (const variant of editor.variants) for (const item of variant.questions) delete item.check_config
+      return route.fulfill({ json: editor })
     }
     if (path === '/api/tests/1') return route.fulfill({ json: state.test })
     return route.fulfill({ status: 404, json: { error: 'Unknown mock endpoint' } })

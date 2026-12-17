@@ -53,8 +53,9 @@ def guard_admission_event():
     )
 
 
-def exam_status(attempt,at):
-    clients=db.session.execute(db.select(PresenceClient).where(PresenceClient.attempt_id==attempt.id)).scalars().all()
+def exam_status(attempt,at,clients=None):
+    if clients is None:
+        clients=db.session.execute(db.select(PresenceClient).where(PresenceClient.attempt_id==attempt.id)).scalars().all()
     last=max((client.last_seen_at for client in clients),default=None)
     active=[client for client in clients if at-client.last_seen_at<=timedelta(seconds=HEARTBEAT_TTL)]
     state='finished' if attempt.finished_at else 'not_seen' if not last else 'online' if active else 'offline'
@@ -272,6 +273,10 @@ def snapshot(test):
     attempts=db.session.execute(db.select(Attempt).where(Attempt.test_id==test.id)).scalars().all()
     from screen_recording import states
     recordings = states(attempts, at)
+    clients = {}
+    for client in db.session.scalars(db.select(PresenceClient).where(
+            PresenceClient.attempt_id.in_([a.id for a in attempts]))):
+        clients.setdefault(client.attempt_id, []).append(client)
     rows={row.attempt_id:row for row in db.session.execute(db.select(AttemptPresence).where(AttemptPresence.attempt_id.in_([a.id for a in attempts]))).scalars()}
     events=db.session.execute(db.select(PresenceEvent).where(PresenceEvent.test_id==test.id,
         PresenceEvent.attempt_id.is_(None)).order_by(PresenceEvent.started_at.desc()).limit(50)).scalars().all()
@@ -289,7 +294,7 @@ def snapshot(test):
     }
     result=[]
     for attempt in attempts:
-        state=rows.get(attempt.id);exam=exam_status(attempt,at)
+        state=rows.get(attempt.id);exam=exam_status(attempt,at,clients.get(attempt.id, []))
         total, reviews, guard_admitted = counts.get(attempt.id, (0, 0, 0))
         current=state.guard_state if state else 'unbound'
         if state and state.guard_checked_at and at-state.guard_checked_at>timedelta(seconds=GUARD_TTL) and not attempt.finished_at:current='unknown'

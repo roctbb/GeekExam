@@ -99,7 +99,7 @@
             :readonly="uploading || answerReadonly || !!currentAnswerSizeError" @update:modelValue="onAnswerUpdate" />
         </div>
         <p v-if="currentQuestion.allow_intermediate_check && !hasExecutionCheck(currentQuestion)" class="small text-muted mt-2 mb-2">Зачтётся лучший результат. Неизменённый ответ при сдаче теста не перепроверяется.</p>
-        <ExecutionResult v-if="hasExecutionCheck(currentQuestion)" :answer-id="currentAnswer.id" :execution-id="executionId(currentQuestion.id)" :check-state="currentAnswer.check_state"
+        <ExecutionResult v-if="hasExecutionCheck(currentQuestion)" :answer-id="currentAnswer.id" :execution-id="execution(currentQuestion.id)?.execution_id" :initial-state="execution(currentQuestion.id)?.state" :check-state="currentAnswer.check_state"
           :result="currentAnswer" :max-points="currentQuestion.max_points" :request-pending="checkingIds.has(currentQuestion.id)"
           :public-tests-url="['docker','tests_then_ai'].includes(currentQuestion.check_type) ? `/api/attempts/${store.attempt.id}/questions/${currentQuestion.id}/public-tests` : undefined" @updated="live?.refresh()">
           <template #actions>
@@ -293,7 +293,7 @@ const progressPct = computed(() => store.attempt?.questions.length
 
 function usesSubmission(q) { return !!q.submission_config }
 function hasExecutionCheck(q) { return ['docker','ai','tests_then_ai'].includes(q.check_type) }
-function executionId(qid) { return store.attempt?.executions?.find(e => e.question_id === qid)?.execution_id }
+function execution(qid) { return store.attempt?.executions?.find(e => e.question_id === qid) }
 function questionComponent(type) { return questionComponents[type] || TextInputQuestion }
 
 function tabClass(question) {
@@ -602,7 +602,7 @@ async function loadAttempt() {
     shouldPoll: joined => !store.attempt?.finished_at && (strictOpen() || !joined),
     interval: strictOpen() ? 12000 + Math.random() * 3000 : 5000, retryInterval: 3500, pollOnError: false,
   })
-  live.start({ hasSnapshot: strictOpen() })
+  live.start({ hasSnapshot: true })
 }
 
 onMounted(() => {

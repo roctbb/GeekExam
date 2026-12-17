@@ -19,7 +19,7 @@
     <div v-if="loading" class="text-center py-4"><div class="spinner-border" /></div>
     <div v-else-if="!error && attempts.length === 0" class="text-center py-5 text-muted">Пока никто не проходил этот тест</div>
     <div v-else-if="attempts.length">
-      <div class="d-flex justify-content-end mb-2 gap-2 flex-wrap">
+      <div class="d-flex justify-content-end align-items-center mb-2 gap-2 flex-wrap">
         <select aria-label="Сортировка результатов" v-model="sortBy" class="form-select form-select-sm" style="width:auto">
           <option value="started_at">Сортировка: по времени</option>
           <option value="user_name">Сортировка: по имени</option>
@@ -27,12 +27,14 @@
         <IconAction :icon="sortDir === 'asc' ? 'arrow-up' : 'arrow-down'" :label="sortDirectionLabel" @click="toggleSortDir" />
       </div>
       <div class="table-responsive">
-      <table class="table table-hover align-middle">
-        <thead><tr><th>Ученик</th><th>Вариант</th><th v-if="showExamColumn">GeekExam</th><th v-if="showGuardColumn">Сеть Guard</th><th v-if="showRecordingColumn">Запись экрана</th><th>Начало</th><th>Конец</th><th>Результат</th><th aria-label="Действия"></th></tr></thead>
+      <table class="table table-hover align-middle results-table">
+        <thead><tr><th>Ученик и вариант</th><th v-if="showExamColumn">GeekExam</th><th v-if="showGuardColumn">Сеть Guard</th><th v-if="showRecordingColumn">Запись экрана</th><th>Время работы</th><th>Результат</th><th aria-label="Действия"></th></tr></thead>
         <tbody>
           <tr v-for="a in sortedAttempts" :key="a.id">
-            <td class="fw-semibold">{{ a.user_name }}</td>
-            <td>{{ a.variant_title }}</td>
+            <td class="student-cell">
+              <strong class="d-block fw-semibold">{{ a.user_name }}</strong>
+              <span class="small text-muted">{{ a.variant_title }}</span>
+            </td>
             <td v-if="showExamColumn">
               <PresenceStatus v-if="isActiveAttempt(a)" :value="monitor.byAttempt.value[a.id]?.exam"
                 channel="exam" :stale="monitor.stale.value" :enabled="monitor.data.value?.config?.enabled !== false" />
@@ -48,8 +50,14 @@
                 :to="{ name: 'attempt-recording', params: { id: a.id } }" target="_blank" rel="noopener"
                 :aria-label="`Смотреть запись экрана · ${a.user_name} (в новой вкладке)`"><AppIcon name="play" />Смотреть</RouterLink>
             </td>
-            <td class="text-muted small">{{ fmt(a.started_at) }}</td>
-            <td class="text-muted small">{{ fmt(a.finished_at) || '—' }}</td>
+            <td class="small attempt-time">
+              <div :title="fmt(a.started_at)">{{ parseApiDate(a.started_at)?.toLocaleDateString('ru-RU') }}</div>
+              <time :datetime="a.started_at" :title="fmt(a.started_at)">{{ clock(a.started_at) }}</time>
+              <template v-if="a.finished_at">
+                <span> – </span>
+                <time :datetime="a.finished_at" :title="fmt(a.finished_at)">{{ sameDay(a) ? clock(a.finished_at) : fmt(a.finished_at) }}</time>
+              </template>
+            </td>
             <td>
               <span v-if="!a.finished_at" class="badge bg-warning text-dark">{{ a.paused ? (a.classroom_paused ? 'Общая пауза' : 'Пауза') : 'В процессе' }}</span>
               <span v-else-if="!a.is_checked" class="badge bg-info text-dark">Проверяется</span>
@@ -57,7 +65,7 @@
             </td>
             <td class="text-end">
               <div class="ge-row-actions">
-                <button v-if="!a.finished_at" class="btn btn-sm btn-outline-secondary" :title="a.manual_paused && classroomPaused ? 'Общая пауза останется включённой' : ''" :disabled="pausing" @click="pauseStudent(a)">{{ a.manual_paused ? 'Снять личную паузу' : 'Пауза ученика' }}</button>
+                <button v-if="!a.finished_at" class="btn btn-sm btn-outline-secondary" :aria-label="(a.manual_paused ? 'Снять личную паузу' : 'Пауза ученика') + ' · ' + a.user_name" :title="a.manual_paused && classroomPaused ? 'Общая пауза останется включённой' : ''" :disabled="pausing" @click="pauseStudent(a)">{{ a.manual_paused ? 'Снять паузу' : 'Пауза' }}</button>
                 <IconAction v-if="isGuardAttempt(a)" icon="history" :label="journalLabel(a)" aria-haspopup="dialog"
                   :tone="reviewCount(a) ? 'warning' : 'neutral'" :count="reviewCount(a)" @click="monitorPanel.open(a)" />
                 <IconAction icon="open" label="Детали" tone="primary" :to="`/admin/attempts/${a.id}`" />
@@ -84,6 +92,8 @@ import RecordingStatus from '../../components/RecordingStatus.vue'
 import { useExamMonitoring } from '../../composables/useExamMonitoring'
 import { useResultList } from '../../composables/useResultList'
 import { formatDateTime as fmt, parseApiDate } from '../../utils/dates'
+const clock = value => parseApiDate(value)?.toLocaleTimeString('ru-RU')
+const sameDay = a => parseApiDate(a.started_at)?.toDateString() === parseApiDate(a.finished_at)?.toDateString()
 const route = useRoute()
 const testId = route.params.id
 const monitor = useExamMonitoring(testId)
@@ -183,3 +193,21 @@ const sortedAttempts = computed(() => {
   })
 })
 </script>
+
+<style scoped>
+.results-table thead th { vertical-align: middle; }
+.results-table .student-cell { min-width: 9rem; overflow-wrap: anywhere; }
+.results-table .attempt-time { font-variant-numeric: tabular-nums; }
+.results-table .attempt-time time { white-space: nowrap; }
+.results-table .ge-row-actions .btn { flex: none; }
+@media (min-width: 992px) {
+  .results-table :is(td, th) { padding-inline: .625rem; }
+  .results-table :is(td, th):first-child { padding-left: 1rem; }
+  .results-table :is(td, th):last-child { padding-right: 1rem; width: 1%; }
+  .results-table :deep(.badge) { white-space: normal; line-height: 1.25; }
+}
+@media (min-width: 992px) and (max-width: 1199px) {
+  .results-table :is(td, th) { padding-inline: .375rem; }
+  .results-table .ge-row-actions { gap: 0; }
+}
+</style>

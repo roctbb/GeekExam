@@ -32,7 +32,7 @@ class Test(db.Model):
     created_by = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
-    source_json = db.Column(db.Text, nullable=True)
+    source_json = db.deferred(db.Column(db.Text, nullable=True))
     group_id = db.Column(db.Integer, db.ForeignKey('test_groups.id', ondelete='SET NULL'), nullable=True, index=True)
 
     group = db.relationship('TestGroup', back_populates='tests')
@@ -69,9 +69,21 @@ class Question(db.Model):
     body = db.Column(db.Text, nullable=True)
     max_points = db.Column(db.Integer, nullable=False)
     check_type = db.Column(db.String(50), nullable=False)
-    check_config = db.Column(db.JSON, nullable=True)
+    check_config = db.deferred(db.Column(db.JSON, nullable=True))
+    delivery_config = db.Column(db.JSON, nullable=True)
     ui_config = db.Column(db.JSON, nullable=True)
     allow_intermediate_check = db.Column(db.Boolean, default=False, nullable=False)
+
+
+SUBMISSION_KEYS = ('lang', 'allowed_languages', 'submission_modes', 'allowed_extensions',
+                   'entrypoint', 'max_files', 'max_file_bytes', 'max_total_bytes')
+
+
+@db.event.listens_for(Question.check_config, 'set')
+def project_question_config(question, value, old_value, initiator):
+    # Hot reads never need to deserialize private fixtures or checker code.
+    config = value if isinstance(value, dict) else {}
+    question.delivery_config = {k: config[k] for k in (*SUBMISSION_KEYS, 'score_step') if k in config}
 
 
 class Attempt(db.Model):

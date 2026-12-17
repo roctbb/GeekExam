@@ -7,10 +7,12 @@ from datetime import datetime, timedelta
 
 from flask import Blueprint, g, jsonify, request
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import joinedload, undefer
 from math import isclose
+from execution_models import ExecutionTaskFile
 
 from auth import api_login_required, teacher_required, current_user_id, current_role
-from models import db, Test, Attempt, Answer, Variant, GradeAction, User
+from models import db, Test, Attempt, Answer, Variant, GradeAction, User, Question, SUBMISSION_KEYS
 from checkers.check_types.exact import normalize_text
 from attempt_lifecycle import release_restrictions, finish_locked_attempt, restriction_ids
 from presence_models import PresenceConfig
@@ -83,8 +85,10 @@ def _add_topic_stat(stats, topic, points, max_points, correct=None):
         row['total'] += 1
 
 
-def _topic_summary(attempt):
-    answers_by_question = {answer.question_id: answer for answer in attempt.answers}
+def _topic_summary(attempt, answers=None):
+    if answers is None:
+        answers = attempt.answers
+    answers_by_question = {answer.question_id: answer for answer in answers}
     stats = {}
 
     for question in attempt.variant.questions:
@@ -94,7 +98,7 @@ def _topic_summary(attempt):
 
         value = credited_value(answer)
         value = value if isinstance(value, dict) else {}
-        check_config = question.check_config or {}
+        check_config = (question.check_config or {}) if question.check_type == 'exact' else {}
 
         items = []
         if question.check_type == 'exact' and question.type == 'multi_input' and isinstance(check_config.get('answers'), dict):
@@ -163,7 +167,31 @@ def _attempt_timing(attempt, time_limit):
 def _attempt_detail(attempt, include_check_config=False):
     from executor_service import execution_links
     questions = []
-    for q in attempt.variant.questions:
+    variant_questions = attempt.variant.questions
+    references = {}
+    # Keep one identity per answer. Load the credited submission in the same
+    # query, including on active attempts where it can identify a previous run.
+    if db.inspect(attempt, raiseerr=False) is not None:
+        files = ExecutionTaskFile.at_start(attempt).filter(
+            ExecutionTaskFile.question_id.in_([q.id for q in variant_questions]))
+        if current_role() not in ('teacher', 'admin'):
+            files = files.filter_by(is_public=True)
+        materials = {row[0] for row in files.with_entities(ExecutionTaskFile.question_id).distinct()}
+        answers = db.session.scalars(db.select(Answer).options(undefer(Answer.credited_check))
+                                     .where(Answer.attempt_id == attempt.id).order_by(Answer.id)).all()
+        if include_check_config or any(a.check_state == 'checked' for a in answers):
+            db.session.scalars(db.select(Question).options(undefer(Question.check_config)).where(
+                Question.variant_id == attempt.variant_id, Question.check_type == 'exact')).all()
+        # The teacher's expected-answer panel can also show a manual or AI
+        # reference. Keep private prompts and execution fixtures out of this read.
+        reference_ids = [q.id for q in variant_questions if q.check_type in ('manual', 'ai', 'checker')]
+        if include_check_config and reference_ids and current_role() in ('teacher', 'admin'):
+            references = dict(db.session.execute(db.select(Question.id, Question.check_config['answer'])
+                              .where(Question.id.in_(reference_ids))).all())
+    else:
+        answers = attempt.answers
+        materials = set()
+    for q in variant_questions:
         question = {
             'id': q.id,
             'order': q.order,
@@ -174,23 +202,25 @@ def _attempt_detail(attempt, include_check_config=False):
             'check_type': q.check_type,
             'ui_config': q.ui_config,
             'allow_intermediate_check': q.allow_intermediate_check,
-            'files_url': f'/api/attempts/{attempt.id}/questions/{q.id}/files',
         }
+        if q.id in materials:
+            question['files_url'] = f'/api/attempts/{attempt.id}/questions/{q.id}/files'
+        cfg = q.delivery_config if hasattr(q, 'delivery_config') else q.check_config
+        cfg = cfg or {}
         if q.check_type in ('ai', 'docker', 'tests_then_ai', 'manual'):
-            cfg = q.check_config or {}
-            question['submission_config'] = {key: cfg[key] for key in ('lang','allowed_languages','submission_modes',
-                'allowed_extensions','entrypoint','max_files','max_file_bytes','max_total_bytes') if key in cfg}
+            question['submission_config'] = {key: cfg[key] for key in SUBMISSION_KEYS if key in cfg}
             public = question['submission_config']
             from executor_validation import default_language
             public.setdefault('lang', default_language(q.check_type, cfg, q.ui_config))
             public.setdefault('allowed_languages', [public['lang']])
             public.setdefault('submission_modes', ['files','code','project','repository'] if q.type in ('code_input','interactive') else ['text','files'])
         if include_check_config:
-            if current_role() in ('teacher', 'admin'):
-                question['check_config'] = q.check_config
-            else:
-                from executor_service import public_check_config
-                question['check_config'] = public_check_config(q)
+            # References are available to staff and to the owner after finishing.
+            # Execution reports and public examples have dedicated endpoints.
+            question['check_config'] = (q.check_config if q.check_type == 'exact'
+                                        else {key: cfg[key] for key in ('score_step', 'lang') if key in cfg})
+            if references.get(q.id) is not None:
+                question['check_config']['answer'] = references[q.id]
         questions.append(question)
 
     config = db.session.get(PresenceConfig, attempt.test_id)
@@ -231,10 +261,10 @@ def _attempt_detail(attempt, include_check_config=False):
                                 and a.check_comment else a.check_state),
                 'check_comment': a.check_comment,
             }
-            for a in attempt.answers
+            for a in answers
         ],
-        'topic_summary': _topic_summary(attempt),
-        'executions': execution_links(attempt.id, current_user_id(), attempt.answers),
+        'topic_summary': _topic_summary(attempt, answers),
+        'executions': execution_links(attempt.id, current_user_id(), answers),
     }
 
 
@@ -310,7 +340,9 @@ def _create_attempt(test, user_id, admission=None, candidate=None, proof_id=None
         return jsonify({'error': 'Тест не содержит вариантов с вопросами'}), 422
 
     variant = random.choice(available)
-    max_points = sum(q.max_points for q in variant.questions)
+    issued = db.session.execute(db.select(Question.id, Question.max_points)
+                                .where(Question.variant_id == variant.id).order_by(Question.order)).all()
+    max_points = sum(q.max_points for q in issued)
 
     attempt = Attempt(
         test_id=test.id,
@@ -321,7 +353,7 @@ def _create_attempt(test, user_id, admission=None, candidate=None, proof_id=None
     db.session.add(attempt)
     db.session.flush()
 
-    for q in variant.questions:
+    for q in issued:
         db.session.add(Answer(attempt_id=attempt.id, question_id=q.id))
 
     try:
@@ -373,18 +405,18 @@ def get_attempt(attempt_id):
     if role not in ('teacher', 'admin') and not guard.attempt_access_allowed(attempt):
         return guard.admission_error()
     revision = None
-    if role not in ('teacher', 'admin') and not attempt.finished_at:
+    if role not in ('teacher', 'admin') and attempt.started_at and not attempt.finished_at:
         config = db.session.get(PresenceConfig, attempt.test_id)
-        if config and config.strict_mode:
-            # The open editor owns its draft. Only changes to displayed test data,
-            # check results or execution links invalidate its background snapshot.
-            changed, time_limit = db.session.execute(db.select(Test.updated_at, Test.time_limit).where(Test.id == attempt.test_id)).one()
-            answers = db.session.execute(db.select(Answer.id, Answer.check_state, Answer.points, Answer.latest_execution_id,
-                db.case((Answer.check_comment.is_not(None), Answer.updated_at))).where(
-                    Answer.attempt_id == attempt.id).order_by(Answer.id))
-            fields = [attempt.id, attempt.variant_id, utc_iso(changed), config.version,
-                      [(aid, state, points, run, utc_iso(comment_time)) for aid, state, points, run, comment_time in answers]]
-            revision = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+        # The open editor owns its draft. Only changes to displayed test data,
+        # check results or execution links invalidate its background snapshot.
+        changed, time_limit = db.session.execute(db.select(Test.updated_at, Test.time_limit).where(Test.id == attempt.test_id)).one()
+        answers = db.session.execute(db.select(Answer.id, Answer.check_state, Answer.points, Answer.latest_execution_id,
+            Answer.value_revision, db.case((Answer.check_comment.is_not(None), Answer.updated_at))).where(
+                Answer.attempt_id == attempt.id).order_by(Answer.id))
+        fields = [attempt.id, attempt.variant_id, utc_iso(changed), config.version if config else None,
+                  [(aid, state, points, run, None if config and config.strict_mode else value_revision, utc_iso(comment_time))
+                   for aid, state, points, run, value_revision, comment_time in answers]]
+        revision = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
     if revision and request.headers.get('X-Attempt-Revision') == revision:
         response = jsonify(unchanged=True, revision=revision, **_attempt_timing(attempt, time_limit))
     else:
@@ -449,7 +481,9 @@ def recheck_attempt(attempt_id):
 @attempts_bp.route('/api/my-attempts', methods=['GET'])
 @api_login_required
 def my_attempts():
-    attempts = Attempt.query.filter_by(user_id=current_user_id()).order_by(Attempt.started_at.desc()).all()
+    attempts = Attempt.query.options(
+        joinedload(Attempt.test).load_only(Test.title), joinedload(Attempt.variant).load_only(Variant.title),
+    ).filter_by(user_id=current_user_id()).order_by(Attempt.started_at.desc()).all()
     return jsonify([
         {
             'id': a.id,

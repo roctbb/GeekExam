@@ -98,11 +98,11 @@ test('Guard-protected join stays on the entry page until network authorization i
 
   await page.goto('/join')
   await page.getByPlaceholder('КОД').fill('ABC')
-  await page.getByRole('button', { name: 'Начать' }).click()
+  await page.getByRole('button', { name: 'Продолжить', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('Авторизуйте это устройство')
   await expect(page).toHaveURL(/\/join$/)
   authorized = true
-  await page.getByRole('button', { name: 'Начать' }).click()
+  await page.getByRole('button', { name: 'Продолжить', exact: true }).click()
   await expect(page).toHaveURL(/\/attempt\/1$/)
   expect(localProofs).toBe(2)
 })

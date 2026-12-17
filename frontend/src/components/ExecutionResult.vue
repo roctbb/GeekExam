@@ -1,18 +1,21 @@
 <template>
-  <section v-if="$slots.actions || run || error || publicTestsUrl || presentation.progress || presentation.showResult" class="execution-result">
-      <div v-if="$slots.actions || run || publicTestsUrl" class="execution-actions">
+  <section v-if="$slots.actions || executionId || run || error || publicTestsUrl || presentation.progress || presentation.showResult" class="execution-result">
+      <div v-if="$slots.actions || executionId || run || publicTestsUrl" class="execution-actions">
         <slot name="actions" />
-        <button v-if="run || publicTestsUrl" type="button" class="btn btn-sm btn-outline-secondary" @click="openReport(run?.execution_id || 'public-tests',publicMode?'public':'report')">{{ publicMode ? 'Публичные тесты' : 'Отчёт' }}</button>
+        <button v-if="run || executionId" type="button" class="btn btn-sm btn-outline-secondary" @click="openReport(run?.execution_id || executionId)">{{ initialState === 'error' ? 'Ошибка проверки · Отчёт' : 'Отчёт' }}</button>
+        <button v-if="publicTestsUrl" type="button" class="btn btn-sm btn-outline-secondary" @click="openReport('public-tests','public')">Публичные тесты</button>
+        <button v-if="answerId && (executionId || run)" type="button" class="btn btn-sm btn-outline-secondary" :aria-expanded="historyOpen" @click="toggleHistory">История проверок</button>
         <slot name="secondary-actions" />
       </div>
       <p v-if="$slots.hint" class="execution-hint"><slot name="hint" /></p>
       <div v-if="error" class="alert alert-warning mt-2" role="status">{{ error }} <button type="button" class="btn btn-sm btn-outline-secondary" @click="load">Обновить</button></div>
-      <div v-if="presentation.progress || (presentation.showResult && displayResult) || pipeline.length" class="execution-feedback">
+      <div v-if="presentation.progress || (presentation.showResult && displayResult) || historyOpen" class="execution-feedback">
       <div v-if="presentation.progress || (presentation.showResult && displayResult)" class="execution-status">
         <ExecutionProgress v-if="presentation.progress" :progress="presentation.progress" />
         <CheckResult v-else :result="displayResult" :max-points="maxPoints" :compact="!!run && !run.check_result" />
       </div>
-      <nav v-if="pipeline.length" class="execution-pipeline" aria-label="История проверок">
+      <span v-if="historyOpen && historyLoading" class="small text-muted">Загружаем историю…</span>
+      <nav v-if="historyOpen && pipeline.length" class="execution-pipeline" aria-label="История проверок">
         <span class="pipeline-label">Запуски</span>
         <ol><li v-for="(item,index) in pipeline" :key="item.execution_id">
           <button type="button" :class="`pipeline-${outcome(item)}`" :aria-current="item.execution_id===(selectedId || run?.execution_id)?'true':undefined"
@@ -25,7 +28,7 @@
         <button v-if="hasMore" type="button" class="btn btn-sm btn-outline-secondary" :disabled="historyLoading" @click="fetchHistory(false)">Ещё</button>
       </nav>
       </div>
-      <p v-if="historyError" class="small text-danger mb-0">{{ historyError }} <button type="button" class="btn btn-link btn-sm" @click="fetchHistory(true)">Повторить</button></p>
+      <p v-if="historyOpen && historyError" class="small text-danger mb-0">{{ historyError }} <button type="button" class="btn btn-link btn-sm" @click="fetchHistory(true)">Повторить</button></p>
     <ExecutionReportDialog v-if="selectedId" :key="selectedId" :run="viewedRun" :progress="viewedProgress" :loading="reportLoading" :error="reportError"
       :number="history.find(item=>item.execution_id===selectedId)?.number" :public-tests="publicFixtures" :initial-tab="reportTab" :show-source="showSource" @close="closeReport" />
   </section>
@@ -39,7 +42,7 @@ import CheckResult from './CheckResult.vue'
 import {executionPresentation} from '../utils/executionPresentation'
 import {subscribe} from '../utils/executionSocket'
 import {createExecutionMonitor} from '../utils/executionMonitor'
-const props=defineProps({answerId:Number,executionId:String,showSource:{type:Boolean,default:true},checkState:String,publicTestsUrl:String,result:Object,maxPoints:Number,requestPending:Boolean})
+const props=defineProps({answerId:Number,executionId:String,initialState:String,showSource:{type:Boolean,default:true},checkState:String,publicTestsUrl:String,result:Object,maxPoints:Number,requestPending:Boolean})
 const emit=defineEmits(['updated'])
 const run=ref(null),progress=ref(null),error=ref(''),history=ref([]),selectedId=ref(null)
 const historyLoading=ref(false),historyError=ref(''),hasMore=ref(false)
@@ -48,7 +51,7 @@ const publicFixtures=ref([]),reportTab=ref('public')
 const displayResult=computed(()=>props.result || run.value?.check_result)
 const presentation=computed(()=>executionPresentation({run:run.value,progress:progress.value,result:displayResult.value,
   checkState:props.checkState,requestPending:props.requestPending,dialogOpen:!!selectedId.value}))
-const publicMode=computed(()=>!!props.publicTestsUrl || Array.isArray(run.value?.public_tests) || !!run.value?.report?.tests?.length)
+const historyOpen=ref(false)
 const viewedRun=computed(()=>selectedId.value===run.value?.execution_id?run.value:detail.value)
 const viewedProgress=computed(()=>selectedId.value===run.value?.execution_id?progress.value:detailProgress.value)
 const pipeline=computed(()=>{
@@ -61,8 +64,12 @@ const outcomeLabel=item=>({queued:'В очереди',running:'Проверяе�
 let stop=()=>{},stopDetail=()=>{},generation=0,detailGeneration=0,historyGeneration=0,page=0,disposed=false
 const completed=new Set()
 function closeReport(){detailGeneration++;stopDetail();stopDetail=()=>{};selectedId.value=null;detail.value=null;reportError.value=''}
+function toggleHistory(){
+  historyOpen.value=!historyOpen.value
+  if(historyOpen.value)fetchHistory()
+}
 async function fetchHistory(reset=true){
-  if(!props.answerId || (!reset && historyLoading.value))return
+  if(!historyOpen.value || !props.answerId || (!reset && historyLoading.value))return
   const ticket=++historyGeneration,answerId=props.answerId,nextPage=reset?1:page+1
   historyLoading.value=true
   try{
@@ -74,7 +81,7 @@ async function fetchHistory(reset=true){
   finally{if(ticket===historyGeneration)historyLoading.value=false}
 }
 function load(){
-  if(!props.answerId && !props.executionId)return
+  if(!props.executionId && props.checkState!=='checking')return
   const ticket=++generation,answerId=props.answerId,executionId=props.executionId
   stop()
   const active=()=>!disposed && ticket===generation
@@ -113,8 +120,10 @@ function openReport(id,tab='report'){
   stopDetail=()=>monitor.stop();monitor.start()
 }
 watch(()=>[props.answerId,props.executionId],()=>{
-  closeReport();historyGeneration++;history.value=[];page=0;hasMore.value=false
-  run.value=null;progress.value=null;error.value='';fetchHistory(true);load()
+  generation++;stop();closeReport();historyGeneration++;history.value=[];page=0;hasMore.value=false
+  run.value=null;progress.value=null;error.value='';historyOpen.value=false
+  // Completed submissions have a summary in the attempt. The report is fetched only on demand.
+  if(!['completed','error'].includes(props.initialState))load()
 },{immediate:true})
 onBeforeUnmount(()=>{disposed=true;generation++;historyGeneration++;stop();closeReport()})
 </script>

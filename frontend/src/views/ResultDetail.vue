@@ -45,7 +45,7 @@
         <MarkdownBody v-if="q.body" class="mb-2" :source="q.body" compact />
         <div class="mb-2">
           <strong class="small">Ваш ответ:</strong>
-          <ExecutionResult v-if="executionId(q.id)" :answer-id="answer(q.id)?.id" :execution-id="executionId(q.id)" :check-state="answer(q.id)?.check_state" @updated="live.refresh()" />
+          <ExecutionResult v-if="executionId(q.id)" :answer-id="answer(q.id)?.id" :execution-id="executionId(q.id)" :initial-state="execution(q.id)?.state" :check-state="answer(q.id)?.check_state" @updated="live.refresh()" />
           <SubmissionAnswer v-else-if="q.submission_config" :question="q" :answer-id="answer(q.id)?.id" :model-value="answer(q.id)?.value" readonly />
           <pre v-else-if="q.type === 'code_input'" class="ge-code mt-1">{{ answer(q.id)?.value?.code || '—' }}</pre>
           <div v-else-if="q.type === 'true_false_table'" class="mt-1">
@@ -101,12 +101,14 @@ const attempt = ref(null)
 const loadError = ref('')
 
 
-function executionId(qid) { return attempt.value?.executions?.find(e => e.question_id === qid)?.execution_id }
+function execution(qid) { return attempt.value?.executions?.find(e => e.question_id === qid) }
+function executionId(qid) { return execution(qid)?.execution_id }
 function answer(qid) { return attempt.value?.answers?.find(a => a.question_id === qid) }
 function markdownInline(source) { return renderMarkdown(source, { inline: true }) }
 function formatScore(value) { return Number.isInteger(value) ? value : Number(value).toFixed(2) }
 
 const live = createLiveRefresh({
+  subscribeFirst: true,
   socket: io({ path: '/socket.io', transports:['websocket'], autoConnect: false }),
   room: `attempt_${route.params.id}`,
   fetchSnapshot: async () => (await api.myAttemptResults(route.params.id)).data,

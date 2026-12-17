@@ -125,3 +125,66 @@ test('execution creation refreshes without a polling timer after a failed snapsh
     live.stop();assert.equal(socket.listenerCount('execution_created'),0)
   } finally {live.stop()}
 })
+
+
+test('subscription before the initial snapshot merges events, recovers a disconnect and ignores obsolete acknowledgements', async () => {
+  const socket = new Socket(), replies = [], results = []
+  socket.on('join', (_, reply) => replies.push(reply))
+  let calls = 0
+  const live = createLiveRefresh({ socket, room: 'test_3', subscribeFirst: true, shouldPoll: () => false,
+    fetchSnapshot: async () => ++calls, applySnapshot: value => results.push(value) })
+  try {
+    live.start()
+    await settled()
+    assert.equal(calls, 0)
+    replies[0]({ status: 'joined' })
+    await settled()
+    assert.deepEqual(results, [1])
+    for (let i = 0; i < 30; i++) socket.emit('attempt_checked')
+    await settled()
+    assert.deepEqual(results, [1, 2])
+    socket.emit('disconnect')
+    socket.connect()
+    replies[0]({ status: 'joined' })
+    replies[1]({ status: 'joined' })
+    await settled()
+    assert.deepEqual(results, [1, 2, 3])
+  } finally { live.stop() }
+})
+
+test('slow acknowledgement allows HTTP first paint and reconciles events missed before the join', async () => {
+  let ack, version = 1
+  const socket = new Socket(), results = []
+  socket.on('join', (_, reply) => { ack = reply })
+  const live = createLiveRefresh({ socket, room: 'user_5', subscribeFirst: true, shouldPoll: () => false,
+    fetchSnapshot: async () => version, applySnapshot: value => results.push(value) })
+  try {
+    live.start()
+    await new Promise(resolve => setTimeout(resolve, 220))
+    assert.deepEqual(results, [1])
+    version++
+    ack({ status: 'joined' })
+    await settled()
+    assert.deepEqual(results, [1, 2])
+  } finally { live.stop() }
+})
+
+test('Guard join waits for the proof acknowledgement and reuses an existing snapshot', async () => {
+  const socket = new Socket(), calls = []
+  let accept
+  socket.on('join', ({ guard }, reply) => {
+    if (!guard) reply({ guard_proof: {} })
+    else accept = reply
+  })
+  const live = createLiveRefresh({ socket, room: 'attempt_1', shouldPoll: () => true,
+    proveSocket: async () => ({ guard_ticket: 'ticket', proof_ids: ['id'] }),
+    fetchSnapshot: async conditional => calls.push(conditional), applySnapshot: () => {} })
+  try {
+    live.start({ hasSnapshot: true })
+    await settled()
+    assert.deepEqual(calls, [])
+    accept({ status: 'joined' })
+    await settled()
+    assert.deepEqual(calls, [true])
+  } finally { live.stop() }
+})

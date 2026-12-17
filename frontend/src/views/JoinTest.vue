@@ -4,7 +4,7 @@
       <div class="ge-join-icon"><AppIcon name="key" /></div>
       <h4 class="fw-bold mb-1">Войти в тест</h4>
       <p v-if="testTitle" class="fw-semibold mb-3">{{ testTitle }}</p>
-      <ol v-if="step !== 'code'" class="list-unstyled d-flex gap-2 small text-muted mb-3" aria-label="Этапы входа">
+      <ol v-if="step !== 'code'" class="list-unstyled d-flex justify-content-center align-items-center gap-2 small text-muted mb-3" aria-label="Этапы входа">
         <li>Код ✓</li><li aria-hidden="true">→</li><li :class="{'fw-semibold text-primary':step === 'network'}" :aria-current="step === 'network' ? 'step' : undefined">Сеть {{ step === 'screen' ? '✓' : '' }}</li><li aria-hidden="true">→</li><li :class="{'fw-semibold text-primary':step === 'screen'}" :aria-current="step === 'screen' ? 'step' : undefined">Экран</li>
       </ol>
       <template v-if="step === 'code'">

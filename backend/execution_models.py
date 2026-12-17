@@ -49,8 +49,11 @@ class ExecutionTaskFile(db.Model):
     artifact = db.Column(db.JSON, nullable=False)
     @classmethod
     def for_attempt(cls, question_id, attempt):
-        return cls.query.filter(cls.question_id == question_id,
-                                db.or_(cls.created_at.is_(None), cls.created_at <= attempt.started_at),
+        return cls.at_start(attempt).filter(cls.question_id == question_id)
+
+    @classmethod
+    def at_start(cls, attempt):
+        return cls.query.filter(db.or_(cls.created_at.is_(None), cls.created_at <= attempt.started_at),
                                 db.or_(cls.deleted_at.is_(None), cls.deleted_at > attempt.started_at))
 
     created_at = db.Column(db.DateTime, default=datetime.utcnow)

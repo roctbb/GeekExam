@@ -1,7 +1,8 @@
 import eventlet
 eventlet.monkey_patch()
 
-from manage import app, socketio
+from manage import app, socketio, db
+import request_timing
 from routes.auth import auth_bp
 from routes.tests import tests_bp
 from routes.attempts import attempts_bp
@@ -13,6 +14,7 @@ from routes.recordings import recordings_bp
 import routes.presence_auto  # Register automatic binding before blueprint setup.
 from socket_events import register_socket_handlers
 
+request_timing.install(app, db)
 app.register_blueprint(auth_bp)
 app.register_blueprint(tests_bp)
 app.register_blueprint(attempts_bp)

@@ -10,7 +10,8 @@ const input = ref(null)
 function resize() {
   if (!input.value) return
   input.value.style.height = 'auto'
-  input.value.style.height = `${input.value.scrollHeight + 4}px`
+  const el = input.value
+  el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`
 }
 onMounted(resize)
 watch(() => props.modelValue, () => nextTick(resize))

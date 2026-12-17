@@ -1,6 +1,6 @@
 <template>
   <div class="row justify-content-center ge-fade-in">
-    <div class="col-xl-11">
+    <div class="col-12">
       <div class="ge-page-header">
         <h4>Редактирование теста</h4>
         <RouterLink :to="`/admin/tests/${route.params.id}`" class="btn btn-outline-secondary btn-sm"><AppIcon name="arrow-left" />К тесту</RouterLink>
@@ -86,7 +86,7 @@
           <div v-if="!draft.variants.length" class="text-muted">Вариантов нет. Добавьте вариант.</div>
 
           <div v-for="(variant, variantIndex) in draft.variants" :key="variant.localId" class="border rounded p-3 mb-3">
-            <div class="d-flex align-items-end gap-2 mb-3">
+            <div class="d-flex align-items-end gap-2 mb-3 ge-variant-name">
               <div class="flex-grow-1">
                 <label class="form-label mb-1">Название варианта</label>
                 <input
@@ -117,8 +117,8 @@
               </div>
 
               <div class="card-body">
-                <div class="row g-3">
-                  <div class="col-md-4">
+                <div class="row g-3 align-items-end">
+                  <div class="col-md-3">
                     <label class="form-label" :for="`question-type-${question.localId}`">Тип вопроса</label>
                     <select :id="`question-type-${question.localId}`" v-model="question.type" class="form-select">
                       <option v-for="type in questionTypeOptions" :key="type" :value="type">{{ questionTypeLabels[type] }}</option>
@@ -137,10 +137,10 @@
                     <input :id="`question-max_points-${question.localId}`" v-model="question.max_points" type="number" min="0" class="form-control" />
                   </div>
 
-                  <div class="col-md-2 d-flex align-items-end">
-                    <div class="form-check mb-2">
+                  <div class="col-md-3 d-flex align-items-end">
+                    <div class="form-check d-flex align-items-center gap-2 ge-check-toggle">
                       <input v-model="question.allow_intermediate_check" class="form-check-input" type="checkbox" :id="`intermediate-${question.localId}`" />
-                      <label class="form-check-label" :for="`intermediate-${question.localId}`">Пром. проверка</label>
+                      <label class="form-check-label" :for="`intermediate-${question.localId}`">Промежуточная проверка</label>
                     </div>
                   </div>
 
@@ -155,8 +155,18 @@
                   </div>
 
                   <div class="col-12">
-                    <QuestionConfigEditor :question-id="question.id" :type="question.type" :check-type="question.check_type"
-                      v-model:check-config="question.check_config_text" v-model:ui-config="question.ui_config_text" />
+                    <details :open="!question.id" @toggle="toggleConfig(question, $event.target.open)">
+                      <summary class="fw-semibold">Настройки задания и проверки</summary>
+                      <p v-if="configs[question.localId]?.loading" class="small text-muted mt-2" role="status">Загружаем настройки…</p>
+                      <p v-else-if="configs[question.localId]?.error" class="text-danger mt-2" role="alert">
+                        {{ configs[question.localId].error }}
+                        <button class="btn btn-link btn-sm" type="button" @click="toggleConfig(question,true)">Повторить</button>
+                      </p>
+                      <QuestionConfigEditor class="mt-3" v-else-if="configs[question.localId]?.open || !question.id"
+                        :question-id="question.id" :type="question.type" :check-type="question.check_type"
+                        :check-config="question.check_config_text ?? configs[question.localId]?.text ?? '{}'"
+                        @update:check-config="question.check_config_text = $event" v-model:ui-config="question.ui_config_text" />
+                    </details>
                   </div>
                 </div>
               </div>
@@ -176,7 +186,7 @@ import api from '../../api'
 import QuestionConfigEditor from '../../components/QuestionConfigEditor.vue'
 import MarkdownBody from '../../components/MarkdownBody.vue'
 import { useAuthStore } from '../../stores/auth'
-import { createDraftStorage } from '../../utils/drafts'
+import { createEditorDraft, sameVariants } from '../../utils/editorDraft'
 
 const route = useRoute()
 
@@ -184,8 +194,8 @@ const loading = ref(true)
 const ready = ref(false)
 const recovery = ref(null)
 const draftWarning = ref('')
-const baseline = reactive({ params: '', questions: '' })
-const draftStorage = createDraftStorage(`geekexam:test-editor:${useAuthStore().user.id}:${route.params.id}`)
+const baseline = reactive({ params: '', questions: [] })
+const draftStorage = createEditorDraft(`geekexam:test-editor:${useAuthStore().user.id}:${route.params.id}`)
 let disposed = false
 const savingSection = ref('')
 const error = ref('')
@@ -219,22 +229,45 @@ function captureDraft() {
 function paramsSnapshot(value) {
   return JSON.stringify({ title: value.title, description: value.description, instructions: value.instructions || '', timeLimitInput: value.timeLimitInput })
 }
-const currentParams = computed(() => paramsSnapshot(captureDraft()))
-const currentQuestions = computed(() => JSON.stringify(captureDraft().variants))
-const dirty = computed(() => ready.value && (currentParams.value !== baseline.params || currentQuestions.value !== baseline.questions))
-function rememberDraft() {
+const configs = reactive({})
+let editorRevision = null
+let draftTimer
+async function toggleConfig(question, open) {
+  const key = question.localId
+  const state = configs[key] ||= reactive({})
+  state.open = open
+  if (!open || !question.id || question.check_config_text != null || state.text != null || state.loading) return
+  state.loading = true
+  state.error = ''
+  try {
+    const { data } = await api.questionConfig(route.params.id, question.id)
+    if (data.editor_revision !== editorRevision) throw Error('Тест изменился. Обновите редактор.')
+    state.text = toPrettyJson(data.check_config)
+  } catch (e) {
+    state.error = e.response?.data?.error || e.message || 'Не удалось получить настройки.'
+  } finally { state.loading = false }
+}
+const snapshot = computed(captureDraft)
+const dirty = computed(() => ready.value && (paramsSnapshot(snapshot.value) !== baseline.params ||
+  !sameVariants(snapshot.value.variants, baseline.questions)))
+async function rememberDraft() {
+  clearTimeout(draftTimer)
   if (!ready.value || recovery.value) return
-  const ok = dirty.value ? draftStorage.write(captureDraft()) : draftStorage.clear()
+  const ok = await draftStorage.write(dirty.value ? { ...snapshot.value, editorRevision } : null)
   draftWarning.value = ok ? '' : 'Резервный черновик недоступен. Сохраните изменения перед закрытием страницы.'
 }
-watch([currentParams, currentQuestions, () => baseline.params, () => baseline.questions], rememberDraft, { flush: 'sync' })
-function markSaved(snapshot, section = 'questions') {
-  baseline.params = paramsSnapshot(snapshot)
-  if (section === 'questions') baseline.questions = JSON.stringify(snapshot.variants)
+watch(snapshot, () => {
+  clearTimeout(draftTimer)
+  if (ready.value && !recovery.value) draftTimer = setTimeout(rememberDraft, 250)
+})
+function markSaved(sent, section = 'questions') {
+  baseline.params = paramsSnapshot(sent)
+  if (section === 'questions') baseline.questions = sent.variants
   rememberDraft()
 }
 function restoreDraft() {
   const saved = recovery.value
+  editorRevision = saved.editorRevision ?? editorRevision
   draft.title = saved.title
   draft.description = saved.description
   draft.instructions = saved.instructions || ''
@@ -255,6 +288,7 @@ function beforeLeave() {
   return !dirty.value || confirm('Изменения не отправлены на сервер. Покинуть редактор?')
 }
 function beforeUnload(event) {
+  if (dirty.value) rememberDraft()
   if (!dirty.value && !(loading.value && ready.value)) return
   event.preventDefault(); event.returnValue = ''
 }
@@ -285,7 +319,7 @@ function makeQuestion(question = {}) {
     body: question.body || '',
     max_points: question.max_points ?? 1,
     check_type: question.check_type || 'exact',
-    check_config_text: toPrettyJson(question.check_config, '{}'),
+    check_config_text: question.id && !Object.hasOwn(question, 'check_config') ? undefined : toPrettyJson(question.check_config),
     ui_config_text: toPrettyJson(question.ui_config, '{}'),
     allow_intermediate_check: Boolean(question.allow_intermediate_check),
   }
@@ -357,7 +391,7 @@ function toPayload() {
         body: String(question.body || ''),
         max_points: maxPoints,
         check_type: checkType,
-        check_config: parseConfig(question.check_config_text, 'check_config', variantIndex, questionIndex),
+        ...(question.check_config_text == null ? {} : { check_config: parseConfig(question.check_config_text, 'check_config', variantIndex, questionIndex) }),
         ui_config: parseConfig(question.ui_config_text, 'ui_config', variantIndex, questionIndex),
         allow_intermediate_check: checkType !== 'manual' && Boolean(question.allow_intermediate_check),
       }
@@ -411,22 +445,17 @@ async function save(section) {
     if (section === 'params') {
       const paramsPayload = toParamsPayload()
       paramsPayload.expected_time_limit = savedTimeLimit
-      await api.updateTestParams(route.params.id, paramsPayload)
+      const { data } = await api.updateTestParams(route.params.id, { ...paramsPayload, editor_revision: editorRevision })
+      editorRevision = data.editor_revision
       savedTimeLimit = paramsPayload.time_limit
     } else {
       const payload = toPayload()
       payload.expected_time_limit = savedTimeLimit
-      await api.updateTest(route.params.id, payload)
+      await api.updateTest(route.params.id, { ...payload, editor_revision: editorRevision })
       savedTimeLimit = payload.time_limit
-      const {data} = await api.getTest(route.params.id)
-      draft.variants.forEach((variant,i) => {
-        variant.id=data.variants[i]?.id
-        sentSnapshot.variants[i].id=variant.id
-        variant.questions.forEach((question,j) => {
-          question.id=data.variants[i]?.questions[j]?.id
-          sentSnapshot.variants[i].questions[j].id=question.id
-        })
-      })
+      const { data } = await api.editor(route.params.id)
+      applyEditor(data)
+      sentSnapshot.variants = captureDraft().variants
     }
     markSaved(sentSnapshot, section)
     success.value = section === 'params' ? 'Параметры теста сохранены' : 'Вопросы сохранены'
@@ -469,8 +498,8 @@ async function onJsonFile(event) {
       for (const question of variant.questions) delete question.id
     }
     await api.updateTest(route.params.id, payload)
-    const { data } = await api.getTest(route.params.id)
-    setDraftFromPayload(data.source_json || buildFallbackPayload(data))
+    const { data } = await api.editor(route.params.id)
+    applyEditor(data)
     markSaved(captureDraft())
     success.value = 'JSON загружен и тест сохранён'
   } catch (e) {
@@ -523,28 +552,11 @@ function removeQuestion(variantIndex, questionIndex) {
   draft.variants[variantIndex].questions.splice(questionIndex, 1)
 }
 
-function buildFallbackPayload(test) {
-  return {
-    title: test.title,
-    description: test.description,
-    instructions: test.instructions,
-    time_limit: test.time_limit,
-    variants: (test.variants || []).map((variant, index) => ({
-      id: variant.id,
-      title: variant.title || `Вариант ${index + 1}`,
-      questions: (variant.questions || []).map((question) => ({
-        id: question.id,
-        type: question.type,
-        title: question.title,
-        body: question.body,
-        max_points: question.max_points,
-        check_type: question.check_type,
-        check_config: question.check_config,
-        ui_config: question.ui_config,
-        allow_intermediate_check: Boolean(question.allow_intermediate_check),
-      })),
-    })),
-  }
+function applyEditor(data) {
+  editorRevision = data.editor_revision
+  hasAttempts.value = Number(data.attempt_count || 0) > 0
+  for (const key of Object.keys(configs)) delete configs[key]
+  setDraftFromPayload(data)
 }
 
 async function loadTest() {
@@ -552,21 +564,27 @@ async function loadTest() {
   loading.value = true
   error.value = ''; success.value = ''
   try {
-    const { data } = await api.getTest(route.params.id)
+    const { data } = await api.editor(route.params.id)
     if (disposed) return
-    hasAttempts.value = Number(data.attempt_count || 0) > 0
-    setDraftFromPayload(data.source_json || buildFallbackPayload(data))
+    applyEditor(data)
     baseline.params = paramsSnapshot(captureDraft())
-    baseline.questions = JSON.stringify(captureDraft().variants)
-    const saved = draftStorage.read()
+    baseline.questions = captureDraft().variants
+    const saved = await draftStorage.read()
+    if (disposed) { draftStorage.close(); return }
     if (saved && typeof saved.title === 'string' && Array.isArray(saved.variants)
         && saved.variants.every(v => Array.isArray(v.questions) && v.questions.every(q => q && typeof q === 'object'))
-        && (paramsSnapshot(saved) !== baseline.params || JSON.stringify(saved.variants) !== baseline.questions)) recovery.value = saved
+        && (paramsSnapshot(saved) !== baseline.params || !sameVariants(saved.variants, baseline.questions))) recovery.value = saved
     ready.value = true
   } catch (e) { error.value = e?.response?.data?.error || 'Не удалось загрузить тест. Проверьте соединение и повторите.' }
   finally { loading.value = false }
 }
 onMounted(() => { loadTest(); window.addEventListener('beforeunload', beforeUnload) })
-onUnmounted(() => { disposed = true; window.removeEventListener('beforeunload', beforeUnload) })
+onUnmounted(() => {
+  disposed = true
+  clearTimeout(draftTimer)
+  if (dirty.value) rememberDraft()
+  draftStorage.close()
+  window.removeEventListener('beforeunload', beforeUnload)
+})
 
 </script>

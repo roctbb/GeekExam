@@ -62,7 +62,7 @@ def reuse_on_finish(answer, identity, snapshot=None):
 
 def credit_empty(answer):
     best = answer.precheck_best
-    if (answer.value is None and best_enabled(answer) and best
+    if (answer.value is None and best and best_enabled(answer)
             and best.get('policy') == local_identity(answer.question)):
         return credit_best(answer, best['identity'])
     return False
