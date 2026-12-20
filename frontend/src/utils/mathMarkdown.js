@@ -1,5 +1,19 @@
 const delimiters = [['$$', '$$'], ['\\[', '\\]'], ['\\(', '\\)'], ['$', '$']]
 
+// Older exams embed MathJax output as images. Their currentColor resolves to
+// black inside the SVG document, independently of the page theme.
+export function isMathJaxImage(src) {
+  const prefix = 'data:image/svg+xml;base64,'
+  if (!src.startsWith(prefix)) return false
+  try {
+    // The MathJax root precedes the (potentially large) glyph paths.
+    const header = atob(src.slice(prefix.length, prefix.length + 2048))
+    return /data-mml-node=["']math["']/.test(header) && /fill=["']currentColor["']/.test(header)
+  } catch {
+    return false
+  }
+}
+
 function mathToken(source, block) {
   // Keep an escaped currency sign out of MathJax.
   if (!block && source.startsWith('\\$')) return { type: 'inlineMath', raw: '\\$', text: '$', escaped: true }

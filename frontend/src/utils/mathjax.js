@@ -1,4 +1,5 @@
 import mathjaxPackage from 'mathjax/package.json'
+import { isMathJaxImage } from './mathMarkdown'
 
 const assetRoot = `${import.meta.env.BASE_URL}assets/mathjax-${mathjaxPackage.version}`
 let loading
@@ -30,6 +31,9 @@ function loadMathJax() {
 const pending = new WeakSet()
 
 async function renderMath(element) {
+  for (const image of element.querySelectorAll('img[src^="data:image/svg+xml;base64,"]:not(.ge-math-image)')) {
+    if (isMathJaxImage(image.src)) image.classList.add('ge-math-image')
+  }
   const formulas = [...element.querySelectorAll('.ge-math:not([data-math-rendered])')]
   await Promise.all(formulas.map(async target => {
     if (pending.has(target)) return

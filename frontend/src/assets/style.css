@@ -611,3 +611,4 @@ textarea.ge-code-editor:focus { border-color: var(--ge-primary); box-shadow: 0 0
 /* Formula output keeps wide equations scrollable on small screens. */
 .ge-math-block, .ge-math[data-math-display="true"] { display: block; max-width: 100%; overflow-x: auto; }
 .ge-math mjx-container { max-width: 100%; }
+[data-bs-theme="dark"] img.ge-math-image { filter: invert(94%); }

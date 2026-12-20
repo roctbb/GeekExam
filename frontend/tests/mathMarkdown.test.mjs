@@ -1,9 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Marked } from 'marked'
-import { mathExtensions } from '../src/utils/mathMarkdown.js'
+import { isMathJaxImage, mathExtensions } from '../src/utils/mathMarkdown.js'
 
 const markdown = new Marked({ extensions: mathExtensions })
+
+test('only embedded MathJax images using currentColor need dark theme correction', () => {
+  const svg = content => 'data:image/svg+xml;base64,' + btoa(`<svg>${content}</svg>`)
+  const matrix = '<g fill="currentColor"><g data-mml-node="math"><g data-mml-node="mtable"/></g></g>'
+  assert.ok(isMathJaxImage(svg(matrix)))
+  assert.ok(!isMathJaxImage(svg('<rect fill="currentColor"/>')))
+  assert.ok(!isMathJaxImage(svg(matrix.replace('currentColor', 'red'))))
+  assert.ok(!isMathJaxImage('data:image/svg+xml;base64,???'))
+  assert.ok(!isMathJaxImage('/diagram.svg'))
+})
 
 test('all four formula delimiters preserve TeX before Markdown processes it', () => {
   for (const [open, close] of [['$', '$'], ['\\(', '\\)'], ['$$', '$$'], ['\\[', '\\]']]) {
