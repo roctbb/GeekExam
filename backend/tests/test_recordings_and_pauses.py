@@ -82,6 +82,7 @@ def test_recording_is_required_on_server_and_only_owner_with_token_can_upload(pl
     assert post_frame(platform.student, prepared).status_code == 429
     assert platform.student.get('/api/attempts/1/recording').status_code == 403
     snapshot = platform.teacher.get('/api/attempts/1/recording').json
+    assert snapshot['finished_at'] is None
     assert snapshot['pending_uploads'] == 1
     assert len(snapshot['frames']) == 1
     assert platform.student.get(snapshot['frames'][0]['url']).status_code == 403
@@ -377,10 +378,13 @@ def test_recording_migration_preserves_existing_rows_and_rolls_back():
 def test_stopped_or_finished_attempt_cannot_accept_late_frames(platform):
     prepared = preparation(platform)
     post_frame(platform.student, prepared)
+    finished_at = datetime.utcnow()
     with platform.app.app_context():
-        db.session.get(Attempt, 1).finished_at = datetime.utcnow()
+        db.session.get(Attempt, 1).finished_at = finished_at
         db.session.commit()
     assert post_frame(platform.student, prepared).status_code == 410
+    snapshot = platform.teacher.get('/api/attempts/1/recording').json
+    assert snapshot['finished_at'] == snapshot['ended_at'] == utc_iso(finished_at)
     with platform.app.app_context():
         assert db.session.query(ScreenFrame).count() == 1
 

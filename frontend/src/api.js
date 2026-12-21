@@ -92,7 +92,7 @@ export default {
   pauseTest: (id, paused) => api.post(`/tests/${id}/pause`, { paused }),
   attemptControl: id => api.get(`/attempts/${id}/control`),
   startScreen: id => api.post(`/attempts/${id}/screen/start`),
-  recording: id => api.get(`/attempts/${id}/recording`),
+  recording: (id, signal) => api.get(`/attempts/${id}/recording`, { signal }),
   getQuestionReviewSummary: (id) => api.get(`/tests/${id}/question-review`),
   getQuestionReview: (testId, order, signal) => api.get(`/tests/${testId}/question-review/${order}`, { signal }),
   getPresence: id => api.get(`/tests/${id}/presence`),

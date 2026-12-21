@@ -176,6 +176,7 @@ def recording(attempt_id):
     pauses = db.session.scalars(db.select(PauseAction).where(PauseAction.attempt_id == attempt_id).order_by(PauseAction.id)).all()
     response = jsonify(required=attempt.recording_required, test_id=attempt.test_id, test_title=attempt.test.title,
         user_name=attempt.user.name, started_at=utc_iso(attempt.started_at),
+        finished_at=utc_iso(attempt.finished_at),
         ended_at=utc_iso(attempt.finished_at or datetime.utcnow()), pending_uploads=sum(not f.uploaded for f in frames),
         interval_ms=screen.INTERVAL_MS, frames=media_items(frames),
         interruptions=[dict(start=utc_iso(e.started_at), end=utc_iso(e.ended_at), reason=e.details.get('reason')) for e in events if e.kind == 'screen_interrupted'],
