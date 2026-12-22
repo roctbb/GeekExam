@@ -53,6 +53,16 @@
             </details>
           </div>
 
+          <div class="form-check form-switch mb-3">
+            <input id="test-practice" v-model="draft.practice_mode" class="form-check-input" type="checkbox"
+              role="switch" aria-describedby="test-practice-help" />
+            <label class="form-check-label fw-semibold" for="test-practice">Тренировочный режим</label>
+            <div id="test-practice-help" class="form-text">
+              Ученики смогут проверять и исправлять ответы во всех заданиях с автоматической проверкой.
+              За каждое задание зачтётся лучший результат. Изменение действует только для новых попыток.
+            </div>
+          </div>
+
           <div class="mb-0">
             <label class="form-label" for="test-time-limit">Лимит времени (мин), пусто = без лимита</label>
             <input
@@ -138,7 +148,9 @@
                   </div>
 
                   <div class="col-md-3 d-flex align-items-end">
-                    <div class="form-check d-flex align-items-center gap-2 ge-check-toggle">
+                    <span v-if="question.check_type === 'manual'" class="form-text">Проверяет преподаватель</span>
+                    <span v-else-if="draft.practice_mode" class="form-text">Проверка включена для всего теста</span>
+                    <div v-else class="form-check d-flex align-items-center gap-2 ge-check-toggle">
                       <input v-model="question.allow_intermediate_check" class="form-check-input" type="checkbox" :id="`intermediate-${question.localId}`" />
                       <label class="form-check-label" :for="`intermediate-${question.localId}`">Промежуточная проверка</label>
                     </div>
@@ -215,19 +227,22 @@ const draft = reactive({
   title: '',
   description: '',
   instructions: '',
+  practice_mode: false,
   variants: [],
 })
 
 function captureDraft() {
   return {
-    title: draft.title, description: draft.description, instructions: draft.instructions, timeLimitInput: timeLimitInput.value,
+    title: draft.title, description: draft.description, instructions: draft.instructions,
+    practice_mode: draft.practice_mode, timeLimitInput: timeLimitInput.value,
     variants: draft.variants.map(({ localId, questions, ...variant }) => ({
       ...variant, questions: questions.map(({ localId, ...question }) => ({ ...question })),
     })),
   }
 }
 function paramsSnapshot(value) {
-  return JSON.stringify({ title: value.title, description: value.description, instructions: value.instructions || '', timeLimitInput: value.timeLimitInput })
+  return JSON.stringify({ title: value.title, description: value.description, instructions: value.instructions || '',
+    practice_mode: Boolean(value.practice_mode), timeLimitInput: value.timeLimitInput })
 }
 const configs = reactive({})
 let editorRevision = null
@@ -271,6 +286,7 @@ function restoreDraft() {
   draft.title = saved.title
   draft.description = saved.description
   draft.instructions = saved.instructions || ''
+  draft.practice_mode = saved.practice_mode ?? draft.practice_mode
   timeLimitInput.value = saved.timeLimitInput
   draft.variants = saved.variants.map(variant => ({ ...variant, localId: nextId(),
     questions: variant.questions.map(question => ({ ...question, localId: nextId() })),
@@ -338,6 +354,7 @@ function setDraftFromPayload(payload) {
   draft.title = payload.title || ''
   draft.description = payload.description || ''
   draft.instructions = payload.instructions || ''
+  draft.practice_mode = Boolean(payload.practice_mode)
   timeLimitInput.value = payload.time_limit === null || payload.time_limit === undefined ? '' : String(payload.time_limit)
   savedTimeLimit = payload.time_limit ?? null
 
@@ -408,6 +425,7 @@ function toPayload() {
     title,
     description: String(draft.description || ''),
     instructions: String(draft.instructions || ''),
+    practice_mode: draft.practice_mode,
     time_limit,
     variants,
   }
@@ -430,6 +448,7 @@ function toParamsPayload() {
     title,
     description: String(draft.description || ''),
     instructions: String(draft.instructions || ''),
+    practice_mode: draft.practice_mode,
     time_limit,
   }
 }

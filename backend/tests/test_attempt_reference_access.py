@@ -24,7 +24,7 @@ class AttemptReferenceAccessTests(unittest.TestCase):
             variant=SimpleNamespace(questions=[question]), answers=[],
             started_at=None, finished_at=None, is_checked=False,
             total_points=None, max_points=2,
-            paused_at=None, paused_seconds=0, manual_paused=False, recording_required=False,
+            paused_at=None, paused_seconds=0, manual_paused=False, recording_required=False, practice_mode=False,
         )
 
     def request(self, role, user_id=10):

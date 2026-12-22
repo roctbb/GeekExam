@@ -154,9 +154,9 @@ def submit(answer_id, checked_value, check_config, question_body, check_type, ma
     transport.key()
     run_id, submission_id = str(uuid.uuid4()), str(uuid.uuid4())
     snapshot = make_snapshot(run_id, submission_id, answer, answer.question, attempt)
-    snapshot['grading']['select_best'] = bool(answer.question.allow_intermediate_check and
+    from precheck_results import allows_intermediate_check, local_identity
+    snapshot['grading']['select_best'] = bool(allows_intermediate_check(attempt, answer.question) and
                                              (not attempt.finished_at or reuse_completed))
-    from precheck_results import local_identity
     snapshot['grading']['policy'] = local_identity(answer.question)
     if attempt.finished_at and reuse_completed:
         from precheck_results import restore_native_history

@@ -18,7 +18,7 @@ def normalize_text(value, check_config):
 
 
 class ExactChecker:
-    def check(self, answer_value, check_config, max_points):
+    def check(self, answer_value, check_config, max_points, *, show_expected=True):
         """
         Handles text_input (check_config.answer) and true_false_table (check_config.correct).
         Returns (points, comment).
@@ -62,4 +62,6 @@ class ExactChecker:
 
         if given == expected:
             return max_points, 'Верно'
+        if not show_expected:
+            return 0, 'Неверно'
         return 0, f'Неверно. Ожидалось: {check_config.get("answer", "")}'

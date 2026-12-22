@@ -26,6 +26,7 @@
     </div>
     <div class="card mb-4">
       <div class="card-body d-flex align-items-center gap-3 flex-wrap">
+        <span v-if="test.practice_mode" class="badge text-bg-primary">Тренировочный режим</span>
         <span>Лимит на одну попытку: <strong>{{ test.time_limit == null ? 'без ограничения' : `${test.time_limit} мин` }}</strong></span>
         <button v-if="test.time_limit != null" class="btn btn-outline-primary btn-sm" :disabled="!!pending" @click="extendTime">+15 минут</button>
       </div>

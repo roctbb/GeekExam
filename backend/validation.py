@@ -59,11 +59,18 @@ def validate_test_instructions(value):
     return value if value and value.strip() else None
 
 
+def validate_practice_mode(value):
+    if type(value) is not bool:
+        raise ValueError('practice_mode должен быть логическим значением')
+    return value
+
+
 def validate_test_payload(data):
     if not isinstance(data, dict):
         raise ValueError('JSON должен содержать объект теста')
     title = data.get('title')
     validate_test_instructions(data.get('instructions'))
+    validate_practice_mode(data.get('practice_mode', False))
     if not isinstance(title, str) or not title.strip() or len(title) > 255:
         raise ValueError('Название теста должно содержать от 1 до 255 символов')
     time_limit = data.get('time_limit')

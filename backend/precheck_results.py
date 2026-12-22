@@ -8,9 +8,13 @@ def local_identity(question):
         body=question.body, config=question.check_config, maximum=question.max_points))
 
 
+def allows_intermediate_check(attempt, question):
+    return question.check_type != 'manual' and (attempt.practice_mode or question.allow_intermediate_check)
+
+
 def best_enabled(answer):
     from models import GradeAction
-    return bool(answer.question.allow_intermediate_check and
+    return bool(allows_intermediate_check(answer.attempt, answer.question) and
                 not (answer.attempt.finished_at and GradeAction.query.filter_by(answer_id=answer.id).first()))
 
 
@@ -26,7 +30,7 @@ def input_identity(snapshot):
 
 
 def remember(answer, identity, points, comment, *, state='checked', execution_id=None, snapshot=None):
-    if not answer.question.allow_intermediate_check:
+    if not allows_intermediate_check(answer.attempt, answer.question):
         return
     result = dict(identity=identity, fingerprint=answer_fingerprint(answer.value),
         policy=(snapshot or {}).get('grading', {}).get('policy', identity),
@@ -41,7 +45,7 @@ def remember(answer, identity, points, comment, *, state='checked', execution_id
 
 def credit_best(answer, identity):
     best = answer.precheck_best
-    if not answer.question.allow_intermediate_check or not best or best['identity'] != identity:
+    if not allows_intermediate_check(answer.attempt, answer.question) or not best or best['identity'] != identity:
         return False
     answer.points, answer.check_comment, answer.check_state = best['points'], best['comment'], best['state']
     answer.credited_check = deepcopy(best)

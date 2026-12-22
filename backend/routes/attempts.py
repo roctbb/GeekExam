@@ -16,7 +16,7 @@ from models import db, Test, Attempt, Answer, Variant, GradeAction, User, Questi
 from checkers.check_types.exact import normalize_text
 from attempt_lifecycle import release_restrictions, finish_locked_attempt, restriction_ids
 from presence_models import PresenceConfig
-from precheck_results import credited_value
+from precheck_results import allows_intermediate_check, credited_value
 import guard_admission as guard
 import screen_recording as screen
 from recording_models import ScreenSession
@@ -164,6 +164,22 @@ def _attempt_timing(attempt, time_limit):
     return timing(attempt, time_limit)
 
 
+def _answer_feedback(attempt, answer):
+    state = answer.check_state
+    if not attempt.finished_at and state == 'pending':
+        if answer.check_comment:
+            state = 'error'
+        elif attempt.practice_mode and answer.precheck_last:
+            # Recover a missed socket event without grading the open attempt.
+            from checkers.check_identity import answer_fingerprint
+            last = answer.precheck_last
+            if (last['fingerprint'] == answer_fingerprint(answer.value)
+                    and last['execution_id'] == answer.latest_execution_id):
+                return dict(points=last['points'], check_comment=last['comment'],
+                            check_state='error' if last['state'] == 'error' else 'intermediate')
+    return dict(points=answer.points, check_state=state, check_comment=answer.check_comment)
+
+
 def _attempt_detail(attempt, include_check_config=False):
     from executor_service import execution_links
     questions = []
@@ -177,7 +193,10 @@ def _attempt_detail(attempt, include_check_config=False):
         if current_role() not in ('teacher', 'admin'):
             files = files.filter_by(is_public=True)
         materials = {row[0] for row in files.with_entities(ExecutionTaskFile.question_id).distinct()}
-        answers = db.session.scalars(db.select(Answer).options(undefer(Answer.credited_check))
+        columns = [undefer(Answer.credited_check)]
+        if attempt.practice_mode and not attempt.finished_at:
+            columns.append(undefer(Answer.precheck_last))
+        answers = db.session.scalars(db.select(Answer).options(*columns)
                                      .where(Answer.attempt_id == attempt.id).order_by(Answer.id)).all()
         if include_check_config or any(a.check_state == 'checked' for a in answers):
             db.session.scalars(db.select(Question).options(undefer(Question.check_config)).where(
@@ -201,7 +220,7 @@ def _attempt_detail(attempt, include_check_config=False):
             'max_points': q.max_points,
             'check_type': q.check_type,
             'ui_config': q.ui_config,
-            'allow_intermediate_check': q.allow_intermediate_check,
+            'allow_intermediate_check': allows_intermediate_check(attempt, q),
         }
         if q.id in materials:
             question['files_url'] = f'/api/attempts/{attempt.id}/questions/{q.id}/files'
@@ -236,6 +255,7 @@ def _attempt_detail(attempt, include_check_config=False):
         'test_id': attempt.test_id,
         'test_title': attempt.test.title,
         'instructions': attempt.test.instructions,
+        'practice_mode': attempt.practice_mode,
         'user_name': attempt.user.name,
         'variant_id': attempt.variant_id,
         'strict_mode': bool(config and config.strict_mode),
@@ -256,10 +276,7 @@ def _attempt_detail(attempt, include_check_config=False):
                 'value': credited_value(a) if attempt.finished_at else a.value,
                 'best_attempt_credited': bool(a.credited_check) if attempt.finished_at else False,
                 'value_revision': a.value_revision,
-                'points': a.points,
-                'check_state': ('error' if not attempt.finished_at and a.check_state == 'pending'
-                                and a.check_comment else a.check_state),
-                'check_comment': a.check_comment,
+                **_answer_feedback(attempt, a),
             }
             for a in answers
         ],
@@ -347,6 +364,7 @@ def _create_attempt(test, user_id, admission=None, candidate=None, proof_id=None
     attempt = Attempt(
         test_id=test.id,
         variant_id=variant.id,
+        practice_mode=test.practice_mode,
         user_id=user_id,
         max_points=max_points,
     )
@@ -410,8 +428,9 @@ def get_attempt(attempt_id):
         # The open editor owns its draft. Only changes to displayed test data,
         # check results or execution links invalidate its background snapshot.
         changed, time_limit = db.session.execute(db.select(Test.updated_at, Test.time_limit).where(Test.id == attempt.test_id)).one()
+        feedback_time = Answer.updated_at if attempt.practice_mode else db.case((Answer.check_comment.is_not(None), Answer.updated_at))
         answers = db.session.execute(db.select(Answer.id, Answer.check_state, Answer.points, Answer.latest_execution_id,
-            Answer.value_revision, db.case((Answer.check_comment.is_not(None), Answer.updated_at))).where(
+            Answer.value_revision, feedback_time).where(
                 Answer.attempt_id == attempt.id).order_by(Answer.id))
         fields = [attempt.id, attempt.variant_id, utc_iso(changed), config.version if config else None,
                   [(aid, state, points, run, None if config and config.strict_mode else value_revision, utc_iso(comment_time))

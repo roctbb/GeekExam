@@ -62,6 +62,24 @@ class PrecheckResultsTests(unittest.TestCase):
             self.assertEqual(ExecutionRun.query.count(), 2)
             self.assertEqual(db.session.get(Answer, 1).value['code'], 'print(3)')
 
+    def test_practice_execution_preserves_best_without_question_permission(self):
+        with self.app.app_context():
+            db.session.get(Question, 1).allow_intermediate_check = False
+            db.session.get(Attempt, 1).practice_mode = True
+            db.session.commit()
+        first = self.client().post('/api/answers/1/check').json['executions'][0]['execution_id']
+        self.complete(first, 2)
+        self.save('print(0)')
+        last = self.client().post('/api/answers/1/check').json['executions'][0]['execution_id']
+        self.complete(last, 0)
+        data = self.client().get('/api/attempts/1').json
+        self.assertEqual(data['answers'][0]['points'], 0)
+        self.assertNotIn('SECRET', str(data))
+        self.queued.reset_mock()
+        self.finish()
+        self.queued.assert_not_called()
+        self.assert_grade(3, first, 'print(2)')
+
     def test_changed_code_is_checked_and_can_improve_the_best(self):
         first = self.run_check(True); self.complete(first, 1)
         self.save('print(4)'); self.finish()

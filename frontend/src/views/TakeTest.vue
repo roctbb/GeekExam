@@ -3,7 +3,10 @@
   <div v-if="store.attempt && !networkLock && accessReady" class="ge-fade-in">
     <div class="ge-attempt-toolbar">
     <div class="ge-page-header">
-      <h4>{{ store.attempt.test_title }}</h4>
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <h4>{{ store.attempt.test_title }}</h4>
+        <span v-if="store.attempt.practice_mode" class="badge text-bg-primary">Тренировочный режим</span>
+      </div>
       <div class="d-flex align-items-center gap-3 flex-wrap">
         <span v-if="timeLeft !== null" class="ge-timer" :class="{ danger: timeLeft < 60 }">
           <AppIcon name="clock" />{{ formatTime(timeLeft) }}
@@ -93,24 +96,25 @@
           @update:modelValue="onAnswerUpdate" @uploading="uploading = $event" />
         </QuestionLayout>
         <div v-if="!hasExecutionCheck(currentQuestion)" class="d-flex flex-wrap align-items-center gap-2 mt-2">
-          <IntermediateCheckButton :question="currentQuestion" :result="currentAnswer" :readonly="uploading || answerReadonly || !!currentAnswerSizeError"
+          <IntermediateCheckButton :question="currentQuestion" :result="currentAnswer" :allow-repeat="store.attempt.practice_mode" :readonly="uploading || answerReadonly || !!currentAnswerSizeError"
             :busy="checkingIds.has(currentQuestion.id)" @check="onIntermediateCheck" />
           <ResetTemplateButton v-if="currentQuestion.type === 'code_input' && (!usesSubmission(currentQuestion) || currentAnswer.value?.mode === 'code')" :question="currentQuestion" :model-value="currentAnswer.value"
             :readonly="uploading || answerReadonly || !!currentAnswerSizeError" @update:modelValue="onAnswerUpdate" />
         </div>
-        <p v-if="currentQuestion.allow_intermediate_check && !hasExecutionCheck(currentQuestion)" class="small text-muted mt-2 mb-2">Зачтётся лучший результат. Неизменённый ответ при сдаче теста не перепроверяется.</p>
+        <p v-if="store.attempt.practice_mode && currentQuestion.check_type === 'manual'" class="small text-muted mt-2 mb-2">Это задание проверит преподаватель после сдачи теста.</p>
+        <p v-if="currentQuestion.allow_intermediate_check && !hasExecutionCheck(currentQuestion)" class="small text-muted mt-2 mb-2">{{ checkHint }}</p>
         <ExecutionResult v-if="hasExecutionCheck(currentQuestion)" :answer-id="currentAnswer.id" :execution-id="execution(currentQuestion.id)?.execution_id" :initial-state="execution(currentQuestion.id)?.state" :check-state="currentAnswer.check_state"
           :result="currentAnswer" :max-points="currentQuestion.max_points" :request-pending="checkingIds.has(currentQuestion.id)"
           :public-tests-url="['docker','tests_then_ai'].includes(currentQuestion.check_type) ? `/api/attempts/${store.attempt.id}/questions/${currentQuestion.id}/public-tests` : undefined" @updated="live?.refresh()">
           <template #actions>
-            <IntermediateCheckButton :question="currentQuestion" :result="currentAnswer" :readonly="uploading || answerReadonly || !!currentAnswerSizeError"
+            <IntermediateCheckButton :question="currentQuestion" :result="currentAnswer" :allow-repeat="store.attempt.practice_mode" :readonly="uploading || answerReadonly || !!currentAnswerSizeError"
               :busy="checkingIds.has(currentQuestion.id)" @check="onIntermediateCheck" />
           </template>
           <template #secondary-actions>
             <ResetTemplateButton v-if="currentQuestion.type === 'code_input' && currentAnswer.value?.mode === 'code'" :question="currentQuestion" :model-value="currentAnswer.value"
               :readonly="uploading || answerReadonly || !!currentAnswerSizeError" @update:modelValue="onAnswerUpdate" />
           </template>
-          <template v-if="currentQuestion.allow_intermediate_check" #hint>Зачтётся лучший результат. Неизменённый ответ при сдаче теста не перепроверяется.</template>
+          <template v-if="currentQuestion.allow_intermediate_check" #hint>{{ checkHint }}</template>
         </ExecutionResult>
         <div class="d-flex justify-content-between mt-3">
           <button class="btn btn-outline-secondary btn-sm" :disabled="uploading || (activeTab === 0 && !hasInstructions)" @click="activeTab--"><AppIcon name="arrow-left" />Назад</button>
@@ -176,6 +180,9 @@ provide('strictAttempt', computed(() => Boolean(store.attempt?.strict_mode && !s
 const deviceProofState = ref('idle')
 let deviceBinder
 const activeTab = ref(0)
+const checkHint = computed(() => store.attempt?.practice_mode
+  ? 'Можно исправить ответ и проверить его снова. Зачтётся лучший результат.'
+  : 'Зачтётся лучший результат. Неизменённый ответ при сдаче теста не перепроверяется.')
 const hasInstructions = computed(() => Boolean(store.attempt?.instructions?.trim()))
 watch(hasInstructions, (present, previous) => {
   if (present && !previous) activeTab.value = -1
@@ -299,7 +306,9 @@ function questionComponent(type) { return questionComponents[type] || TextInputQ
 function tabClass(question) {
   const a = store.answers[question.id]
   if (!a) return ''
-  if (a.check_state === 'checked') return scoreStatus(a.points, question.max_points).tab
+  if (a.check_state === 'checked' || (store.attempt.practice_mode && a.check_state === 'intermediate')) {
+    return scoreStatus(a.points, question.max_points).tab
+  }
   return isQuestionAnswered(question, a.value) ? 'answered' : ''
 }
 

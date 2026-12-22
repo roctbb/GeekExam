@@ -14,7 +14,10 @@
       </div>
     </div>
 
-    <p class="small text-muted">Пробные проверки доступны преподавателю и не входят в результаты учеников.</p>
+    <p class="small text-muted">
+      <span v-if="test.practice_mode" class="badge text-bg-primary me-2">Тренировочный режим</span>
+      Пробные проверки доступны преподавателю и не входят в результаты учеников.
+    </p>
     <div class="ge-progress">
       <div class="ge-progress-bar" :style="{ width: progressPct + '%' }" />
     </div>

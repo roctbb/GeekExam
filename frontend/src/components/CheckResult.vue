@@ -8,7 +8,7 @@
       <div class="ge-check-content">
         <strong>{{ status.label }} · {{ result.points }}<template v-if="maxPoints != null"> / {{ maxPoints }}</template> б.</strong>
         <span v-if="result.check_state === 'intermediate'" class="text-muted small ms-1">(предварительно)</span>
-        <div v-if="result.check_comment && !compact" class="ge-answer-text mt-1">{{ result.check_comment }}</div>
+        <div v-if="result.check_comment && result.check_comment !== status.label && !compact" class="ge-answer-text mt-1">{{ result.check_comment }}</div>
       </div>
     </div>
     <div v-else-if="result.check_state === 'error'" class="ge-check error">

@@ -4,6 +4,7 @@ from models import db, Answer, GradeAction
 from auth import api_login_required, teacher_required, current_user_id
 from attempt_lifecycle import lock_answer, finish_if_expired
 from validation import validate_answer
+from precheck_results import allows_intermediate_check
 from answer_limits import REQUEST_LIMIT, validate_answer_size
 from checkers.scoring import score_step, valid_points
 from guard_admission import admission_error, attempt_access_allowed
@@ -98,10 +99,8 @@ def intermediate_check(answer_id):
         return admission_error()
     if attempt.finished_at or finish_if_expired(attempt):
         return jsonify({'error': 'Тест уже завершён', 'error_code': 'attempt_finished'}), 422
-    if not answer.question.allow_intermediate_check:
+    if not allows_intermediate_check(attempt, answer.question):
         return jsonify({'error': 'Промежуточная проверка недоступна'}), 422
-    if answer.question.check_type == 'manual':
-        return jsonify({'error': 'Промежуточная проверка недоступна для ручной проверки'}), 422
 
     if answer.check_state != 'pending':
         return jsonify({'error': 'Проверка уже выполняется'}), 422

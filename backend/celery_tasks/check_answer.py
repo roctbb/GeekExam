@@ -172,6 +172,7 @@ def check_single_answer(answer_id, intermediate=False, request_id=None):
         if check_type == 'manual' or (not intermediate and not attempt.finished_at):
             return
 
+        practice_check = attempt.practice_mode and not attempt.finished_at
         checked_value = deepcopy(answer.value)
         check_config = deepcopy(question.check_config or {})
         body, max_points = question.body, question.max_points
@@ -214,7 +215,8 @@ def check_single_answer(answer_id, intermediate=False, request_id=None):
             if checked_value is None:
                 points, comment = 0, 'Ответ не предоставлен'
             else:
-                points, comment = get_checker(check_type).check(checked_value, check_config, max_points)
+                options = {'show_expected': False} if practice_check and check_type == 'exact' else {}
+                points, comment = get_checker(check_type).check(checked_value, check_config, max_points, **options)
                 if not valid_points(points, max_points, check_config):
                     raise ValueError('Проверяющая программа вернула недопустимый балл')
                 if comment is not None and not isinstance(comment, str):

@@ -574,6 +574,73 @@ class PlatformRegressionTests(unittest.TestCase):
         self.client.put('/api/answers/1', json={'value': None})
         self.enqueue_attempt.assert_called_once_with(1)
 
+    def test_practice_mode_is_issued_at_join_without_overwriting_question_settings(self):
+        teacher = self.login(1, 'teacher')
+        self.change(question={'allow_intermediate_check': False})
+        params = dict(title='Test', practice_mode=True)
+        self.assertEqual(self.client.put('/api/tests/1/params', json=params).status_code, 403)
+        self.assertEqual(teacher.put('/api/tests/1/params', json=params).status_code, 200)
+        self.assertTrue(teacher.get('/api/tests/1?view=editor').json['practice_mode'])
+        self.assertTrue(teacher.get('/api/tests/1').json['source_json']['practice_mode'])
+        self.assertTrue(teacher.put('/api/tests/1/params', json={'title': 'Test'}).json['practice_mode'])
+        self.assertFalse(self.client.get('/api/attempts/1').json['practice_mode'])
+        self.assertEqual(self.client.post('/api/answers/1/check', json={'practice_mode': True}).status_code, 422)
+
+        student = self.login(3)
+        joined = student.post('/api/join', json={'code': 'TEST'})
+        self.assertEqual(joined.status_code, 201)
+        url = f"/api/attempts/{joined.json['attempt_id']}"
+        detail = teacher.get('/api/tests/1').json
+        self.assertFalse(detail['variants'][0]['questions'][0]['allow_intermediate_check'])
+        detail['source_json']['practice_mode'] = False
+        self.assertFalse(teacher.put('/api/tests/1', json=detail['source_json']).json['practice_mode'])
+        attempt = student.get(url).json
+        self.assertTrue(attempt['practice_mode'])
+        self.assertTrue(attempt['questions'][0]['allow_intermediate_check'])
+        self.assertNotIn('check_config', attempt['questions'][0])
+        answer_url = f"/api/answers/{attempt['answers'][0]['id']}"
+        self.assertEqual(self.client.post(answer_url + '/check').status_code, 403)
+        for text, points in [('reference', 10), ('incorrect', 0)]:
+            self.assertEqual(student.put(answer_url, json={'value': {'text': text}}).status_code, 200)
+            before = student.get(url).json
+            self.assertEqual(before['answers'][0]['check_state'], 'pending')
+            self.assertEqual(student.post(answer_url + '/check').status_code, 200)
+            args, kwargs = self.enqueue_answer.call_args
+            check_single_answer.run(*args, **kwargs)
+            data = student.get(url, headers={'X-Attempt-Revision': before['revision']}).json
+            self.assertIsNone(data['total_points'])
+            self.assertEqual(data['answers'][0]['check_state'], 'intermediate')
+            self.assertEqual(data['answers'][0]['points'], points)
+            if not points:
+                self.assertNotIn('reference', str(data))
+
+        self.assertEqual(student.post(url + '/finish').status_code, 200)
+        self.assertEqual(student.post(answer_url + '/check').status_code, 422)
+        check_attempt_answers.run(attempt['id'])
+        result = student.get(url).json
+        self.assertEqual(result['total_points'], 10)
+        self.assertEqual(result['answers'][0]['value'], {'text': 'reference'})
+
+    def test_practice_mode_does_not_enable_manual_checks(self):
+        self.change(attempt={'practice_mode': True}, question={'check_type': 'manual'})
+        self.assertFalse(self.client.get('/api/attempts/1').json['questions'][0]['allow_intermediate_check'])
+        self.assertEqual(self.client.post('/api/answers/1/check').status_code, 422)
+        self.enqueue_answer.assert_not_called()
+
+    def test_practice_import_and_strict_boolean_validation(self):
+        teacher = self.login(1, 'teacher')
+        payload = teacher.get('/api/tests/1').json
+        self.assertFalse(payload['practice_mode'])
+        for value in ('false', 1, None):
+            payload['practice_mode'] = value
+            self.assertEqual(teacher.post('/api/tests', json=payload).status_code, 422)
+            self.assertEqual(teacher.put('/api/tests/1/params', json=payload).status_code, 422)
+        payload['practice_mode'] = True
+        created = teacher.post('/api/tests', json=payload)
+        self.assertEqual(created.status_code, 201)
+        self.assertTrue(created.json['practice_mode'])
+        self.assertTrue(teacher.get(f"/api/tests/{created.json['id']}?view=preview").json['practice_mode'])
+
     def test_expired_intermediate_check_is_rejected(self):
         self.change(test={'time_limit': 1}, attempt={'started_at': datetime.utcnow() - timedelta(minutes=2)})
         self.assertEqual(self.client.post('/api/answers/1/check').status_code, 422)

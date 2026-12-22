@@ -73,6 +73,7 @@ tests
 ├── instructions    (Text, nullable — общее пояснение перед заданиями, Markdown)
 ├── code            (String, unique, nullable — код доступа к тесту, например "ABC123")
 ├── time_limit      (Integer, nullable — ограничение по времени в минутах, null = без лимита)
+├── practice_mode   (Boolean, default=false — тренировка во всех вариантах)
 ├── is_active       (Boolean, default=false — запущен ли тест)
 ├── created_by      (Integer, FK → users.id — учитель)
 ├── created_at      (DateTime)
@@ -117,6 +118,7 @@ attempts
 ├── test_id         (FK → tests.id)
 ├── variant_id      (FK → variants.id)
 ├── user_id         (FK → users.id — ученик)
+├── practice_mode   (Boolean, режим теста при старте попытки)
 ├── started_at      (DateTime)
 ├── finished_at     (DateTime, nullable — null = тест ещё идёт)
 ├── is_checked      (Boolean, default=false — все ответы проверены)
@@ -411,7 +413,7 @@ POST {callback_url}  (от GeekPasteV2 → GeekExam)
 | POST | `/api/tests` | Создать тест (загрузка JSON) |
 | GET | `/api/tests/:id` | Детали теста |
 | PUT | `/api/tests/:id` | Обновить тест (перезагрузка JSON) |
-| PUT | `/api/tests/:id/params` | Обновить параметры теста (title, description, instructions, time_limit) |
+| PUT | `/api/tests/:id/params` | Обновить параметры теста (title, description, instructions, time_limit, practice_mode) |
 | DELETE | `/api/tests/:id` | Удалить тест |
 | POST | `/api/tests/:id/activate` | Запустить тест (is_active=true) |
 | POST | `/api/tests/:id/deactivate` | Остановить тест |
@@ -433,7 +435,7 @@ POST {callback_url}  (от GeekPasteV2 → GeekExam)
 | POST | `/api/join` | Присоединиться к тесту по коду `{"code": "ABC123"}` |
 | GET | `/api/attempts/:id` | Получить текущую попытку (вопросы, оставшееся время) |
 | PUT | `/api/answers/:id` | Сохранить/обновить ответ на вопрос |
-| POST | `/api/answers/:id/check` | Промежуточная проверка (если allow_intermediate_check) |
+| POST | `/api/answers/:id/check` | Промежуточная проверка автоматического задания при `practice_mode` или `allow_intermediate_check` |
 | POST | `/api/attempts/:id/finish` | Завершить тест |
 | GET | `/api/my-attempts` | Список моих попыток (история) |
 | GET | `/api/my-attempts/:id/results` | Результаты попытки (после проверки) |
@@ -527,7 +529,8 @@ Emit: `update:answer`
 
 - Ученик переключается между вопросами (табы)
 - Ответы сохраняются на сервер при каждом изменении (автосохранение, debounce 2 сек)
-- Если `allow_intermediate_check` — кнопка "Проверить" отправляет ответ на проверку
+- Кнопка «Проверить» доступна в автоматических заданиях, если включён тренировочный режим попытки или разрешена промежуточная проверка вопроса. В данных попытки сервер возвращает итоговое разрешение в `questions[].allow_intermediate_check`. В редакторе хранится индивидуальная настройка вопроса.
+- В тренировочном режиме можно повторять проверки до сдачи. Система показывает результат текущего ответа и засчитывает лучший результат по каждому заданию. Правила начатой попытки сохраняются при переключении режима преподавателем.
 - Нельзя отправить новую промежуточную проверку, пока предыдущая не завершена (`check_state != "checking"`)
 - Таймер на фронте + проверка на бэке: `finished_at` автоматически = `started_at + time_limit`
 - Сохранение ответа и промежуточная проверка сами проверяют дедлайн: просроченная попытка завершается, поздний ответ отклоняется. Сохранение и завершение используют общую блокировку попытки.

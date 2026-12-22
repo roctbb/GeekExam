@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer, joinedload, selectinload, load_only, undefer
 from models import db, Test, TestGroup, Variant, Question, Attempt, SUBMISSION_KEYS, User
 from auth import teacher_required, current_user_id
-from validation import validate_test_payload, validate_test_instructions
+from validation import validate_test_payload, validate_test_instructions, validate_practice_mode
 from attempt_lifecycle import release_restrictions, restriction_ids, mark_locked_attempt_finished, publish_attempt_finished
 from question_results import common_wrong_answers, question_results, question_review_details
 
@@ -100,7 +100,8 @@ def _sync_source_params(test):
         payload = None
     if not isinstance(payload, dict) or not payload:
         payload = _current_test_payload(test)
-    payload.update(title=test.title, description=test.description, instructions=test.instructions, time_limit=test.time_limit)
+    payload.update(title=test.title, description=test.description, instructions=test.instructions,
+                   practice_mode=test.practice_mode, time_limit=test.time_limit)
     test.source_json = json.dumps(payload, ensure_ascii=False)
 
 
@@ -116,6 +117,7 @@ def _parse_and_create_test(data, test=None):
     test.title = data['title']
     test.description = data.get('description')
     test.instructions = validate_test_instructions(data.get('instructions'))
+    test.practice_mode = data.get('practice_mode', False)
     test.time_limit = data.get('time_limit')
     test.source_json = json.dumps(data, ensure_ascii=False)
 
@@ -198,6 +200,7 @@ def _update_existing_test_payload(data, test):
     test.title = data['title']
     test.description = data.get('description')
     test.instructions = validate_test_instructions(data.get('instructions'))
+    test.practice_mode = data.get('practice_mode', False)
     test.time_limit = data.get('time_limit')
     test.source_json = json.dumps(data, ensure_ascii=False)
 
@@ -209,6 +212,7 @@ def _current_test_payload(test):
         'title': test.title,
         'description': test.description,
         'instructions': test.instructions,
+        'practice_mode': test.practice_mode,
         'time_limit': test.time_limit,
         'variants': [
             {
@@ -238,6 +242,7 @@ def _test_to_dict(test, include_variants=False, counts=None):
         'title': test.title,
         'description': test.description,
         'instructions': test.instructions,
+        'practice_mode': test.practice_mode,
         'code': test.code,
         'time_limit': test.time_limit,
         'is_active': test.is_active,
@@ -327,14 +332,15 @@ def create_test():
 def _preview_test(test_id):
     fields = ('id', 'order', 'type', 'title', 'body', 'max_points', 'check_type', 'ui_config', 'allow_intermediate_check')
     test = Test.query.options(
-        load_only(Test.id, Test.title, Test.instructions, Test.time_limit),
+        load_only(Test.id, Test.title, Test.instructions, Test.time_limit, Test.practice_mode),
         selectinload(Test.variants.and_(Variant.archived.is_(False))).load_only(
             Variant.id, Variant.test_id, Variant.title, Variant.order, Variant.archived,
         ).selectinload(Variant.questions).load_only(Question.delivery_config, *(getattr(Question, field) for field in fields)),
     ).get_or_404(test_id)
     variants = test.current_variants
     from executor_validation import default_language
-    result = dict(id=test.id, title=test.title, instructions=test.instructions, time_limit=test.time_limit, variants=[])
+    result = dict(id=test.id, title=test.title, instructions=test.instructions, time_limit=test.time_limit,
+                  practice_mode=test.practice_mode, variants=[])
     for variant in variants:
         questions = []
         for question in variant.questions:
@@ -493,11 +499,13 @@ def update_test_params(test_id):
 
     try:
         instructions = validate_test_instructions(data.get('instructions', test.instructions))
+        practice_mode = validate_practice_mode(data.get('practice_mode', test.practice_mode))
     except ValueError as error:
         return jsonify({'error': str(error)}), 422
 
     test.title = title
     test.instructions = instructions
+    test.practice_mode = practice_mode
     test.description = data.get('description')
     test.time_limit = time_limit
 

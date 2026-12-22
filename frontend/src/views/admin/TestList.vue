@@ -68,6 +68,7 @@
             <tr v-for="t in visibleTests" :key="t.id">
               <td>
                 <div class="fw-semibold ge-test-title">{{ t.title }}</div>
+                <span v-if="t.practice_mode" class="badge text-bg-primary">Тренировочный режим</span>
                 <label :for="`test-group-${t.id}`" class="visually-hidden">Группа теста «{{ t.title }}»</label>
                 <select :id="`test-group-${t.id}`" class="form-select form-select-sm ge-test-group-select mt-2" :value="t.group_id ?? ''" :disabled="busy" @change="moveTest(t, $event)">
                   <option value="">Без группы</option>
